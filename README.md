@@ -9,10 +9,10 @@ through an MCP server.
 
 ```sh
 nix develop -c npm install      # once
-nix develop -c npm run dev      # server on :7311, web on :5173
+nix develop -c npm run dev      # server on :7311, web on :5151
 ```
 
-Open http://localhost:5173. Press **● Talk** (or tap <kbd>Space</kbd>; holding Space still pans), talk and
+Open http://localhost:5151. Press **● Talk** (or tap <kbd>Space</kbd>; holding Space still pans), talk and
 draw, then press **■ Send**. In Claude Code, in this folder, say "listen to the
 board". The project `.mcp.json` registers the server; approve it once.
 

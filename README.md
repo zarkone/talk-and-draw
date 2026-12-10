@@ -1,0 +1,65 @@
+# talk-and-draw
+
+A tldraw whiteboard with a push-to-talk button. Each recording is a "turn":
+your speech (transcribed locally by whisper.cpp, with word timestamps) and your
+board changes, merged into one timeline. Claude reads the turns and draws back
+through an MCP server.
+
+## Run
+
+```sh
+nix develop -c npm install      # once
+nix develop -c npm run dev      # server on :7311, web on :5173
+```
+
+Open http://localhost:5173. Press **● Talk** (or tap <kbd>Space</kbd>; holding Space still pans), talk and
+draw, then press **■ Send**. In Claude Code, in this folder, say "listen to the
+board". The project `.mcp.json` registers the server; approve it once.
+
+Single port: `npm run build && nix develop -c npm start`, then open http://localhost:7311.
+
+Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
+(~/.cache/whisper-cpp/ggml-large-v3-turbo.bin), `WHISPER_LANG` (auto; set `en`,
+`ru`, … if short clips get the wrong language).
+
+## MCP tools
+
+| tool | what it does |
+|---|---|
+| `wait_for_turn` | waits for the next turn; returns the timeline, the net diff, and a PNG if there are freehand strokes |
+| `get_turn` | reads turn N again |
+| `get_board` | the whole board as text, one line per shape |
+| `get_board_image` | PNG of the board, or of some shapes |
+| `create_shapes` | boxes, ellipses, text, notes, frames, and arrows bound to shapes |
+| `update_shapes` / `delete_shapes` | by short id |
+| `say` | shows a message on the board |
+
+## A turn, as Claude sees it
+
+```
+[turn 1, 12.4s, 2026-12-10T10:26:53.625Z]
+
+Timeline (speech in quotes; + added, ~ changed, - deleted):
+0:00.0 "So the request"
+0:01.4   + s1 rectangle "gateway" at (100,100) 200×100
+0:01.6 "comes in here, to the gateway."
+0:05.6   + s2 ellipse at (450,100) 200×100
+0:05.7   + s3 arrow s1 → s2
+0:06.0 "And then it goes"
+0:07.4   + s4 freehand stroke at (150,324) 174×53
+0:07.8 "to the auth service."
+
+Net change in this turn:
++ s1 rectangle "gateway" at (100,100) 200×100
+...
+```
+
+## Layout
+
+- `src/session.ts`: recording, gesture merging, WebSocket link
+- `src/board.ts`: tldraw records to JSON; applies Claude's edits as "remote" changes
+- `server/state.ts`: board mirror, turns on disk, calls into the browser
+- `server/describe.ts`: records to text, timeline merge, net diff
+- `server/ids.ts`: tldraw id ↔ short id map
+- `server/mcp.ts`: MCP tools
+- `data/`: `ids.json`, `board.json`, `turns/NNNN.{webm,json,ops.json,png}`

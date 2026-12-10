@@ -1,0 +1,31 @@
+html, body, #root { margin: 0; height: 100%; }
+.talk-panel {
+  pointer-events: all;
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 8px; padding: 4px 8px;
+  background: var(--tl-color-panel, #fff);
+  border-radius: 10px;
+  box-shadow: var(--tl-shadow-2, 0 1px 4px rgba(0,0,0,.15));
+  font: 13px/1.2 system-ui, sans-serif;
+}
+.talk-panel .talk {
+  border: 0; border-radius: 8px; padding: 6px 14px; cursor: pointer;
+  font: 600 13px system-ui, sans-serif;
+  background: #2f80ed; color: #fff;
+}
+.talk-panel .talk.rec { background: #e03131; animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .75; } }
+.talk-panel .status { color: #666; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 8px; height: 8px; border-radius: 50%; }
+.dot.on { background: #2b8a3e; }
+.dot.off { background: #c92a2a; }
+.claude-panel {
+  pointer-events: all;
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 8px; max-width: 340px;
+  font: 13px/1.35 system-ui, sans-serif;
+}
+.claude-panel .msg {
+  background: #fff7e6; border: 1px solid #f0c36d; border-radius: 8px;
+  padding: 8px 10px; cursor: pointer; white-space: pre-wrap;
+}

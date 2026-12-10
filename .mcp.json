@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "talk-and-draw": { "type": "http", "url": "http://localhost:7311/mcp" }
+  }
+}

@@ -16,9 +16,9 @@ export const ids = new IdMap(path.join(DATA, 'ids.json'))
 
 const BOARD_FILE = path.join(DATA, 'board.json')
 export let board = new Map<string, BoardRecord>()
+let boardSaveTimer: NodeJS.Timeout | undefined // declared before the first setBoard call below
 if (fs.existsSync(BOARD_FILE)) setBoard(JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8')))
 
-let boardSaveTimer: NodeJS.Timeout | undefined
 function setBoard(records: BoardRecord[]) {
   board = new Map(records.map((r) => [r.id, r]))
   for (const r of records) if (r.typeName === 'shape') ids.short(r.id) // stable ids in creation order
@@ -43,7 +43,8 @@ export function attachBrowser(ws: WebSocket) {
     else if (msg.type === 'rpc-result') {
       const p = pending.get(msg.id)
       pending.delete(msg.id)
-      if (msg.error) p?.reject(new Error(msg.error))
+      // Show Claude short ids, never tldraw's internal ones.
+      if (msg.error) p?.reject(new Error(msg.error.replace(/shape:[\w-]+/g, (id) => ids.short(id))))
       else p?.resolve(msg.result)
     }
   })

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
-import { applyOps, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, readTurn, readTurnImage, send, type Turn } from './state.ts'
+import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, readTurn, readTurnImage, send, type Turn } from './state.ts'
 
 const COLORS = ['black', 'grey', 'light-violet', 'violet', 'blue', 'light-blue', 'yellow', 'orange', 'green', 'light-green', 'light-red', 'red', 'white'] as const
 const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud'] as const
@@ -51,6 +51,7 @@ const fail = (e: unknown) => ({ content: [text(`Error: ${(e as Error).message}`)
 function resolve(short: string): string {
   const long = ids.long(short)
   if (!long) throw new Error(`unknown shape id "${short}"`)
+  if (!board.has(long)) throw new Error(`${short} is not on the board (it was deleted); call get_board for the current shapes`)
   return long
 }
 

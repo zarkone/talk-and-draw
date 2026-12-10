@@ -161,6 +161,19 @@ function fitIntoFrame(editor: Editor, id: TLShapeId) {
 
 /** Apply Claude's ops. They are merged as "remote" changes, so they do not show up as user gestures. */
 export function applyOps(editor: Editor, ops: ApplyOp[]) {
+  // Check everything first, so a bad call fails before the transaction and changes nothing.
+  const created = new Set(ops.filter((o) => o.op === 'create').map((o) => o.id))
+  const exists = (id: string) => created.has(id) || !!editor.getShape(id as TLShapeId)
+  const missing = new Set<string>()
+  for (const o of ops) {
+    if (o.op !== 'create') {
+      if (!exists(o.id)) missing.add(o.id)
+    } else if (o.spec.type === 'arrow') {
+      for (const end of [o.spec.from, o.spec.to]) if (typeof end === 'string' && !exists(end)) missing.add(end)
+    }
+  }
+  if (missing.size) throw new Error(`not on the board: ${[...missing].join(', ')}`)
+
   // Frames first, so shapes can go into them; arrows last, so they can bind to shapes from the same call.
   const rank = (o: ApplyOp) => (o.op !== 'create' ? 1 : o.spec.type === 'frame' ? 0 : o.spec.type === 'arrow' ? 2 : 1)
   const sorted = [...ops].sort((a, b) => rank(a) - rank(b))

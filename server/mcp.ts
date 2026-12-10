@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
 import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
+import { MARK_TYPES, markSpecs } from './marks.ts'
 import { CUSTOM_GEOS } from '../shared/protocol.ts'
 import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
@@ -28,7 +29,7 @@ const end = z.union([z.string().describe('a short id like "s3", or a ref from th
 
 const shapeSpec = z.object({
   ref: z.string().optional().describe('A name for this shape within this call, so an arrow in the same call can point to it.'),
-  type: z.enum(['geo', 'text', 'note', 'arrow', 'frame', 'line']).describe('geo = box/ellipse/etc., note = sticky note, frame = titled container, line = a path through points'),
+  type: z.enum(['geo', 'text', 'note', 'arrow', 'frame', 'line', 'stroke']).describe('geo = box/ellipse/etc., note = sticky note, frame = titled container, line = a clean path through points, stroke = a hand-drawn pen stroke through points (give points every ~5px)'),
   geo: z.enum(GEOS).optional().describe('For type geo. Default rectangle.'),
   x: z.number().optional().describe('Page x of the top-left corner. Not used for arrows.'),
   y: z.number().optional(),
@@ -48,6 +49,8 @@ const shapeSpec = z.object({
   ...arrowStyle,
   points: z.array(point).optional().describe('For lines: page points, at least 2.'),
   smooth: z.boolean().optional().describe('For lines: true (default) = a smooth curve through the points; false = straight segments.'),
+  closed: z.boolean().optional().describe('For strokes: a closed loop.'),
+  highlight: z.boolean().optional().describe('For strokes: the highlighter pen (wide, see-through).'),
 })
 
 const patchSpec = z.object({
@@ -281,6 +284,64 @@ export function buildMcpServer() {
         const lines = ops.map((o, i) => `${name(placed.refs[i], i)} = ${ids.short(o.id)}`)
         const b = placed.bounds
         return { content: [text(`Drew ${nodes.length} nodes at (${Math.round(b.x)},${Math.round(b.y)}) ${Math.round(b.w)}×${Math.round(b.h)}:\n${lines.join('\n')}`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'mark',
+    {
+      description: [
+        'Mark shapes on the board with pen strokes, without changing them: the way a person marks up a diagram while talking.',
+        'encircle = a loop around one or more shapes ("these belong together"); underline; strike = a line through (wrong, removed);',
+        'cross = an X over it (do not do this, gone); tick = a ✓ by its corner (yes, done); bracket = a bracket along one side of several shapes,',
+        'with a label (one transaction, one deploy unit); highlight = a highlighter pass over it (look here); callout = a short text off to one side with',
+        'a curved arrow to the shape (needs label). Defaults: violet, red for strike/cross, green for tick, yellow for highlight.',
+        'Returns the short ids of the marks, so you can delete them later.',
+      ].join(' '),
+      inputSchema: {
+        marks: z.array(z.object({
+          type: z.enum(MARK_TYPES),
+          ids: z.array(z.string()).min(1).describe('Short ids of the shapes to mark. Most marks cover all of them as one area.'),
+          label: z.string().optional().describe('A few words next to the mark.'),
+          color: z.enum(COLORS).optional(),
+          side: z.enum(['left', 'right', 'top', 'bottom']).optional().describe('bracket and callout: which side. Default right.'),
+        })).min(1),
+      },
+    },
+    async ({ marks }) => {
+      try {
+        const ops: ApplyOp[] = []
+        const lines: string[] = []
+        // Labels avoid what is on the page, and each other.
+        const occupied = [...board.values()].filter((r) => r.typeName === 'shape' && r._b && r.type !== 'frame').map((r) => r._b!)
+        for (const m of marks) {
+          const targets = m.ids.map(resolve)
+          const boxes = targets.map((t) => board.get(t)?._b).filter((b) => !!b)
+          if (!boxes.length) throw new Error(`no bounds for ${m.ids.join(', ')}`)
+          const seed = randomBytes(4).toString('hex')
+          const specs = markSpecs({ ...m, targets }, boxes, seed, occupied)
+          const refs = new Map<string, string>()
+          const made: string[] = []
+          for (const spec of specs) {
+            const id = `shape:claude_${randomBytes(6).toString('hex')}`
+            if (spec.ref) refs.set(spec.ref, id)
+            made.push(ids.short(id))
+            ops.push({ op: 'create', id, spec: { ...spec, ref: undefined } })
+          }
+          // Arrow ends: a ref from this mark, or a target's tldraw id.
+          for (const o of ops.slice(-specs.length)) {
+            if (o.op === 'create' && o.spec.type === 'arrow') {
+              const fix = (e: ShapeSpec['from']) => (typeof e === 'string' ? (refs.get(e) ?? e) : e)
+              o.spec = { ...o.spec, from: fix(o.spec.from), to: fix(o.spec.to) }
+            }
+          }
+          lines.push(`${m.type} ${m.ids.join(', ')}: ${made.join(', ')}`)
+        }
+        await applyOps(ops)
+        return { content: [text(lines.join('\n'))] }
       } catch (e) {
         return fail(e)
       }

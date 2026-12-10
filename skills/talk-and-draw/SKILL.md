@@ -95,7 +95,7 @@ How to read the gestures:
 
 ## Drawing
 
-Tools: `create_diagram`, `create_shapes`, `update_shapes`, `delete_shapes`,
+Tools: `create_diagram`, `mark`, `create_shapes`, `update_shapes`, `delete_shapes`,
 `get_board`, `get_board_image`, `new_page`, `go_to_page`, `zoom_to`, `say`.
 
 - **Diagrams: use `create_diagram`.** For anything with more than 3 boxes,
@@ -136,9 +136,19 @@ Tools: `create_diagram`, `create_shapes`, `update_shapes`, `delete_shapes`,
     same two shapes, and routes around shapes. Positive bulges to the right of
     the direction of travel.
   - `kind: "elbow"` with `from_side` / `to_side` for tidy right-angle diagrams.
-- **Lines** (`type: "line"`, `points`, smooth by default) draw loops around
-  things, brackets, underlines and sketches. Use them to mark the user's
-  diagram without changing it.
+- **Mark, do not redraw.** To point at parts of a diagram (the user's or
+  yours) while you explain, use `mark`. It draws pen strokes around or on the
+  shapes and never changes them:
+  - `encircle` + label: "these belong together" (one transaction, one service).
+  - `bracket` + label + side: a group along one side of a column or row.
+  - `underline` / `highlight`: "look here".
+  - `strike` / `cross`: wrong, removed, do not do this.
+  - `tick`: yes, done, this one.
+  - `callout` + label: a short remark with a curved arrow to the shape.
+  Delete your marks (by the ids `mark` returns) when the topic moves on.
+- **Free drawing**: `create_shapes` with `type: "stroke"` (a hand-drawn pen
+  stroke through points every ~5 px, `highlight: true` for the highlighter) or
+  `type: "line"` (a clean smooth curve through a few points).
 - **One page per topic.** When a new topic starts, or the page is full, call
   `new_page` with a short title. `go_to_page` returns to an older one.
 - **Show what you explain.** `zoom_to` moves the user's view to the shapes

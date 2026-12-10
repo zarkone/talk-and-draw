@@ -301,18 +301,19 @@ function relations(s: Stroke, targets: Target[], ids: IdMap): string[] {
   }
 
   if (!s.closed) {
-    // Marks over a shape: a cross, a scribble or a line through it.
-    const over = targets.filter((t) => t.rec.type !== 'frame' && s.pts.filter((p) => inside(p, t.b, 8)).length >= s.pts.length * 0.7 && b.w >= t.b.w * 0.4)
-    if (over.length && /cross|zigzag|line/.test(s.kind)) {
-      out.push(`over ${list(over)}${s.kind === 'horizontal line' ? ' (strikes it through)' : ''}`)
-      return out
-    }
     if (s.kind === 'horizontal line') {
-      const under = targets.filter((t) => t.rec.type !== 'frame' && a[1] >= t.b.y + t.b.h * 0.6 && a[1] <= t.b.y + t.b.h + 35 && Math.min(b.x + b.w, t.b.x + t.b.w) - Math.max(b.x, t.b.x) >= t.b.w * 0.4)
+      const under = targets.filter((t) => t.rec.type !== 'frame' && Math.min(a[1], z[1]) >= t.b.y + t.b.h * 0.85 && a[1] <= t.b.y + t.b.h + 35 && Math.min(b.x + b.w, t.b.x + t.b.w) - Math.max(b.x, t.b.x) >= t.b.w * 0.4)
       if (under.length) {
         out.push(`under ${list(under)} (underlines it)`)
         return out
       }
+    }
+    // Marks over a shape: a cross, a scribble or a line through it.
+    const over = targets.filter((t) => t.rec.type !== 'frame' && s.pts.filter((p) => inside(p, t.b, 8)).length >= s.pts.length * 0.7 && b.w >= t.b.w * 0.4)
+    if (over.length && /cross|zigzag|line/.test(s.kind)) {
+      const what = s.rec.type === 'highlight' ? ' (highlights it)' : s.kind === 'horizontal line' ? ' (strikes it through)' : ''
+      out.push(`over ${list(over)}${what}`)
+      return out
     }
     if (s.kind === 'bracket' || s.kind === 'V') {
       // What sits on the open side of a bracket.

@@ -1,4 +1,4 @@
-import { Box as TLBox, getIndices, renderPlaintextFromRichText, toRichText, type Editor, type TLBinding, type TLPageId, type TLRecord, type TLShape, type TLShapeId } from 'tldraw'
+import { b64Vecs, Box as TLBox, getIndices, renderPlaintextFromRichText, toRichText, type Editor, type TLBinding, type TLPageId, type TLRecord, type TLShape, type TLShapeId } from 'tldraw'
 import { simplifyTo, type P } from '../shared/geom.ts'
 import type { ApplyOp, BoardRecord, Box, ImageParams, PageInfo, ShapePatch, ShapeSpec, Side } from '../shared/protocol.ts'
 
@@ -52,9 +52,12 @@ export const cached = (id: string) => cache.get(id)
 /** The path of a freehand stroke in page coordinates, simplified to at most 48 points. */
 function strokePoints(editor: Editor, s: TLShape): [number, number][] | undefined {
   try {
-    const geo = editor.getShapeGeometry(s)
     const m = editor.getShapePageTransform(s)
-    const pts: P[] = geo.vertices.map((v) => {
+    // A highlighter's geometry is the outline of its wide stroke: read its center line from the points it stores.
+    const local = s.type === 'highlight'
+      ? (s.props as any).segments.flatMap((seg: { path: string; dim?: 2 | 3 }) => b64Vecs.decodePoints(seg.path, seg.dim ?? 3)).map((v: { x: number; y: number }) => ({ x: v.x * ((s.props as any).scale ?? 1), y: v.y * ((s.props as any).scale ?? 1) }))
+      : editor.getShapeGeometry(s).vertices
+    const pts: P[] = local.map((v: { x: number; y: number }) => {
       const p = m.applyToPoint(v)
       return [p.x, p.y]
     })
@@ -151,6 +154,21 @@ function create(editor: Editor, id: TLShapeId, s: ShapeSpec) {
       }
       bind('start', s.from, s.from_side)
       bind('end', s.to, s.to_side)
+      break
+    }
+    case 'stroke': {
+      // A pen (or highlighter) stroke, stored the way tldraw stores freehand input.
+      const pts = s.points ?? []
+      if (pts.length < 2) throw new Error('a stroke needs at least 2 points')
+      const o = pts[0]
+      const path = b64Vecs.encodePoints2D(pts.map((p) => ({ x: p.x - o.x, y: p.y - o.y })))
+      const segments = [{ type: 'free', path, dim: 2 }]
+      editor.createShape({
+        id, type: s.highlight ? 'highlight' : 'draw', x: o.x, y: o.y,
+        props: s.highlight
+          ? strip({ segments, isComplete: true, isPen: false, ...style })
+          : strip({ segments, isComplete: true, isClosed: !!s.closed, isPen: false, ...style }),
+      } as any)
       break
     }
     case 'line': {

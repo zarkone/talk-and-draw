@@ -31,6 +31,7 @@ Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
 | `get_board` | the whole board as text, one line per shape |
 | `get_board_image` | PNG of the board, of some shapes, or of an area, with short-id badges |
 | `create_diagram` | nodes, edges and groups; the server lays them out with dagre and draws each component kind (database, queue, cache, …) as its own outline |
+| `mark` | pen marks on shapes without changing them: encircle, underline, strike, cross, tick, bracket, highlight, callout |
 | `create_shapes` | boxes, ellipses, text, notes, frames, lines (smooth splines), and arrows bound to shapes (bend, heads, elbow, sides, label position) |
 | `update_shapes` / `delete_shapes` | by short id |
 | `new_page` / `go_to_page` | one page per topic; switches the user's view too |
@@ -65,6 +66,7 @@ Net change in this turn:
 - `server/describe.ts`: records to text, timeline merge, net diff
 - `server/layout.ts`: `create_diagram` layout (dagre), node sizes, edge bends
 - `src/kinds.tsx`: component kinds as custom geo outlines, their icons, and the toolbar
+- `server/marks.ts`: the pen strokes of `mark`, computed from the targets' bounds
 - `server/strokes.ts`: reads freehand strokes: form (line, circle, arrow, bracket, …) and relations (around, from/to, pointing at, under, over)
 - `shared/geom.ts`: path simplification (Ramer–Douglas–Peucker)
 - `server/ids.ts`: tldraw id ↔ short id map

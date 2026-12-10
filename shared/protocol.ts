@@ -59,7 +59,7 @@ export interface TurnUpload {
 /** A shape Claude asks to create. Ids are short ids (s12) or refs within one call. */
 export interface ShapeSpec {
   ref?: string
-  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame' | 'line'
+  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame' | 'line' | 'stroke'
   geo?: string
   x?: number
   y?: number
@@ -86,6 +86,9 @@ export interface ShapeSpec {
   /** Lines: page points; smooth = a cubic spline through them. */
   points?: { x: number; y: number }[]
   smooth?: boolean
+  /** Strokes (pen marks): closed loop; highlighter pen in place of the normal pen. */
+  closed?: boolean
+  highlight?: boolean
 }
 
 export type Side = 'top' | 'bottom' | 'left' | 'right' | 'center'

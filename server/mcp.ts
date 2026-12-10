@@ -2,20 +2,31 @@ import { randomBytes } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
-import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, readTurn, readTurnImage, send, type Turn } from './state.ts'
+import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
 const COLORS = ['black', 'grey', 'light-violet', 'violet', 'blue', 'light-blue', 'yellow', 'orange', 'green', 'light-green', 'light-red', 'red', 'white'] as const
 const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud'] as const
 const FILLS = ['none', 'semi', 'solid', 'pattern', 'fill', 'lined-fill'] as const
 const DASHES = ['draw', 'solid', 'dashed', 'dotted'] as const
 const SIZES = ['s', 'm', 'l', 'xl'] as const
+const HEADS = ['arrow', 'triangle', 'square', 'dot', 'pipe', 'diamond', 'inverted', 'bar', 'none'] as const
+const SIDES = ['top', 'bottom', 'left', 'right', 'center'] as const
+
+/** Arrow style fields: the same in create_shapes and update_shapes. */
+const arrowStyle = {
+  bend: z.number().optional().describe('Arrows: how far (px) the middle bulges sideways. 0 = straight. Positive bulges to the right of the direction of travel (a left-to-right arrow bulges down), negative to the left.'),
+  start_head: z.enum(HEADS).optional().describe('Arrows: head at the start. Default none.'),
+  end_head: z.enum(HEADS).optional().describe('Arrows: head at the end. Default arrow. none + none = a plain connector.'),
+  kind: z.enum(['arc', 'elbow']).optional().describe('Arrows: arc (straight or bent) or elbow (right angles). Default arc.'),
+  label_pos: z.number().min(0).max(1).optional().describe('Arrows: where the label sits along the arrow, 0 = start, 1 = end. Default 0.5.'),
+}
 
 const point = z.object({ x: z.number(), y: z.number() })
 const end = z.union([z.string().describe('a short id like "s3", or a ref from this call'), point])
 
 const shapeSpec = z.object({
   ref: z.string().optional().describe('A name for this shape within this call, so an arrow in the same call can point to it.'),
-  type: z.enum(['geo', 'text', 'note', 'arrow', 'frame']).describe('geo = box/ellipse/etc., note = sticky note, frame = titled container'),
+  type: z.enum(['geo', 'text', 'note', 'arrow', 'frame', 'line']).describe('geo = box/ellipse/etc., note = sticky note, frame = titled container, line = a path through points'),
   geo: z.enum(GEOS).optional().describe('For type geo. Default rectangle.'),
   x: z.number().optional().describe('Page x of the top-left corner. Not used for arrows.'),
   y: z.number().optional(),
@@ -28,6 +39,11 @@ const shapeSpec = z.object({
   size: z.enum(SIZES).optional().describe('Stroke and font size.'),
   from: end.optional().describe('For arrows: start shape or point.'),
   to: end.optional().describe('For arrows: end shape or point.'),
+  from_side: z.enum(SIDES).optional().describe('Arrows: attach the start to this side of the "from" shape. Default center (tldraw picks the edge).'),
+  to_side: z.enum(SIDES).optional().describe('Arrows: attach the end to this side of the "to" shape.'),
+  ...arrowStyle,
+  points: z.array(point).optional().describe('For lines: page points, at least 2.'),
+  smooth: z.boolean().optional().describe('For lines: true (default) = a smooth curve through the points; false = straight segments.'),
 })
 
 const patchSpec = z.object({
@@ -42,6 +58,7 @@ const patchSpec = z.object({
   fill: z.enum(FILLS).optional(),
   dash: z.enum(DASHES).optional(),
   size: z.enum(SIZES).optional(),
+  ...arrowStyle,
 })
 
 const text = (t: string) => ({ type: 'text' as const, text: t })
@@ -51,7 +68,7 @@ const fail = (e: unknown) => ({ content: [text(`Error: ${(e as Error).message}`)
 function resolve(short: string): string {
   const long = ids.long(short)
   if (!long) throw new Error(`unknown shape id "${short}"`)
-  if (!board.has(long)) throw new Error(`${short} is not on the board (it was deleted); call get_board for the current shapes`)
+  if (!board.has(long)) throw new Error(`${short} is not on the current page (deleted, or on another page); call get_board for the current shapes`)
   return long
 }
 
@@ -64,7 +81,8 @@ const INSTRUCTIONS = `A shared tldraw whiteboard. The user talks and draws at th
 A turn gives an interleaved timeline of speech and board changes, and the net change. Words like "this" or "here" usually refer to the change next to them in the timeline.
 Shapes have short ids (s1, s2, …) that stay stable for the life of the board; use them in your replies and tool calls.
 Usual loop: call wait_for_turn, read it, answer the user in your reply (and draw with create_shapes if it helps), then call wait_for_turn again.
-Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap.`
+Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap.
+Freehand strokes come with a reading of their form and what they touch (e.g. "freehand circle around s12, s13", "freehand arrow from s4 pointing at s9") and their path; the path starts where the pen went down. The reading is a guess from geometry: check it against the words and, when unsure, the image.`
 
 export function buildMcpServer() {
   const server = new McpServer({ name: 'talk-and-draw', version: '0.1.0' }, { instructions: INSTRUCTIONS })
@@ -108,12 +126,16 @@ export function buildMcpServer() {
   server.registerTool(
     'get_board_image',
     {
-      description: 'A PNG of the board, or of some shapes. Use it for freehand drawings, which the text form cannot show.',
-      inputSchema: { ids: z.array(z.string()).optional().describe('Short ids to include. Default: the whole page.') },
+      description: 'A PNG of the board, of some shapes, or of a page area. Purple badges show short ids (a stroke\'s badge sits where it starts). Use it for freehand drawings and handwriting.',
+      inputSchema: {
+        ids: z.array(z.string()).optional().describe('Short ids to include. Default: the whole page.'),
+        area: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional().describe('Crop to this page area (sharper than the whole page).'),
+        badges: z.boolean().optional().describe('Default true.'),
+      },
     },
-    async ({ ids: shorts }) => {
+    async ({ ids: shorts, area, badges }) => {
       try {
-        const { png } = await boardImage(shorts?.map(resolve))
+        const { png } = await boardImage({ ids: shorts?.map(resolve), bounds: area, labels: badges === false ? undefined : shortLabels() })
         return png ? { content: [image(png)] } : { content: [text('(the board is empty)')] }
       } catch (e) {
         return fail(e)
@@ -124,7 +146,13 @@ export function buildMcpServer() {
   server.registerTool(
     'create_shapes',
     {
-      description: 'Draw shapes on the board: boxes, ellipses, text, sticky notes, frames, and arrows between shapes. Returns the short id of each new shape. Arrows bind to shapes, so they follow when shapes move.',
+      description: [
+        'Draw shapes on the board: boxes, ellipses, text, sticky notes, frames, lines, and arrows between shapes. Returns the short id of each new shape.',
+        'Arrows bind to shapes, so they follow when shapes move. Arrow style: dash dashed = async/optional, end_head none = plain connector, start_head + end_head = two-way,',
+        'kind elbow = right-angle routing, bend = a curve (use it to go around shapes or to separate two arrows between the same shapes; ±40 is a gentle curve),',
+        'from_side/to_side pin the ends to a side, label_pos moves the label along the arrow.',
+        'Lines: points in page coordinates, smooth by default (a cubic spline through the points): use them for loops, brackets, underlines and sketches.',
+      ].join(' '),
       inputSchema: { shapes: z.array(shapeSpec).min(1) },
     },
     async ({ shapes }) => {
@@ -152,7 +180,7 @@ export function buildMcpServer() {
   server.registerTool(
     'update_shapes',
     {
-      description: 'Move, resize, relabel or restyle shapes by short id.',
+      description: 'Move, resize, relabel or restyle shapes by short id. Arrows also take bend, start_head, end_head, kind and label_pos.',
       inputSchema: { updates: z.array(patchSpec).min(1) },
     },
     async ({ updates }) => {
@@ -176,6 +204,54 @@ export function buildMcpServer() {
       try {
         await applyOps(shorts.map((s) => ({ op: 'delete', id: resolve(s) })))
         return { content: [text(`Deleted: ${shorts.join(', ')}`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'new_page',
+    {
+      description: 'Create a page and switch the board (and the user\'s view) to it. Use one page per topic, so one page does not grow into a mess. Short ids stay unique across pages.',
+      inputSchema: { title: z.string().min(1) },
+    },
+    async ({ title }) => {
+      try {
+        const r = await pageOp({ create: title })
+        return { content: [text(`Now on page "${r.page.current.name}" (pages: ${r.page.all.map((p) => p.name).join(', ')})`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'go_to_page',
+    {
+      description: 'Switch the board (and the user\'s view) to another page by its title. get_board then shows that page.',
+      inputSchema: { title: z.string().min(1) },
+    },
+    async ({ title }) => {
+      try {
+        const r = await pageOp({ go: title })
+        return { content: [text(`Now on page "${r.page.current.name}". Call get_board to see it.`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'zoom_to',
+    {
+      description: 'Move the user\'s view to some shapes, e.g. the part of a diagram you are explaining. Without ids: show the whole page.',
+      inputSchema: { ids: z.array(z.string()).optional() },
+    },
+    async ({ ids: shorts }) => {
+      try {
+        await zoomTo(shorts?.map(resolve))
+        return { content: [text('done')] }
       } catch (e) {
         return fail(e)
       }

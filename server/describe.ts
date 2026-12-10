@@ -1,5 +1,6 @@
 import type { BoardOp, BoardRecord } from '../shared/protocol.ts'
 import type { IdMap } from './ids.ts'
+import { analyzeStrokes, pathText, type StrokeInfo } from './strokes.ts'
 
 export interface Word {
   start: number // ms
@@ -14,6 +15,24 @@ const TYPE_NAMES: Record<string, string> = {
   note: 'sticky note',
   draw: 'freehand stroke',
   highlight: 'highlighter stroke',
+}
+
+const isFreehand = (rec: BoardRecord) => rec.type === 'draw' || rec.type === 'highlight'
+
+function strokeInfo(rec: BoardRecord, board: Map<string, BoardRecord>, ids: IdMap): StrokeInfo | undefined {
+  if (!rec._pts?.length) return undefined
+  if (board.get(rec.id) === rec) return analyzeStrokes(board, ids).get(rec.id)
+  // A stroke that is no longer on the board (or an older version of it): read it against the board as it is.
+  return analyzeStrokes(new Map([...board, [rec.id, rec]]), ids).get(rec.id)
+}
+
+function arrowStyle(p: Record<string, any>): string[] {
+  const out: string[] = []
+  if (p.kind === 'elbow') out.push('elbow')
+  if (p.bend) out.push(`bend ${Math.round(p.bend)}`)
+  const s = p.arrowheadStart ?? 'none', e = p.arrowheadEnd ?? 'arrow'
+  if (s !== 'none' || e !== 'arrow') out.push(`heads ${s}/${e}`)
+  return out
 }
 
 function where(rec: BoardRecord): string {
@@ -33,8 +52,11 @@ function arrowEnds(rec: BoardRecord, board: Map<string, BoardRecord>, ids: IdMap
   return [start, end]
 }
 
-/** One line for one shape, e.g. `s1 rectangle "API" at (120,80) 200×100 blue`. */
-export function describeShape(rec: BoardRecord, board: Map<string, BoardRecord>, ids: IdMap): string {
+/**
+ * One line for one shape, e.g. `s1 rectangle "API" at (120,80) 200×100 blue`.
+ * With `withPath`, a freehand stroke also gets its path.
+ */
+export function describeShape(rec: BoardRecord, board: Map<string, BoardRecord>, ids: IdMap, withPath = false): string {
   const id = ids.short(rec.id)
   const p = rec.props
   const text = rec._text ? ` ${q(rec._text)}` : ''
@@ -43,7 +65,22 @@ export function describeShape(rec: BoardRecord, board: Map<string, BoardRecord>,
   switch (rec.type) {
     case 'arrow': {
       const [a, b] = arrowEnds(rec, board, ids)
-      parts.push(`${id} arrow ${a} → ${b}${text}`)
+      parts.push(`${id} arrow ${a} → ${b}${text}`, ...arrowStyle(p))
+      break
+    }
+    case 'line': {
+      const n = Object.keys(p.points ?? {}).length
+      parts.push(`${id} ${p.spline === 'cubic' ? 'smooth line' : 'line'} (${n} points)${text} ${where(rec)}`)
+      break
+    }
+    case 'draw':
+    case 'highlight': {
+      const info = strokeInfo(rec, board, ids)
+      const pen = rec.type === 'draw' ? 'freehand' : 'highlighter'
+      if (info?.partOf) parts.push(`${id} ${pen} stroke: ${info.kind} of ${info.partOf} ${where(rec)}`)
+      else if (info) parts.push(`${id} ${pen} ${info.kind}${info.relations.length ? ' ' + info.relations.join(', ') : ''} ${where(rec)}`)
+      else parts.push(`${id} ${pen} stroke ${where(rec)}`)
+      if (withPath && rec._pts && !info?.partOf) parts.push(`path ${pathText(rec)}`)
       break
     }
     case 'geo':
@@ -75,7 +112,10 @@ function describeChange(before: BoardRecord, after: BoardRecord, board: Map<stri
     const [a1, e1] = arrowEnds(after, board, ids)
     if (a0 !== a1 || e0 !== e1) out.push(`now ${a1} → ${e1}`)
   } else if (b0 && b1) {
-    if (r(b0.w) !== r(b1.w) || r(b0.h) !== r(b1.h)) out.push(`resized to ${r(b1.w)}×${r(b1.h)} at (${r(b1.x)},${r(b1.y)})`)
+    if (isFreehand(after) && (r(b0.w) !== r(b1.w) || r(b0.h) !== r(b1.h))) {
+    // A stroke still being drawn when the gesture split, or an edited stroke: describe it whole.
+    return `~ ${describeShape(after, board, ids)} (changed)`
+  } else if (r(b0.w) !== r(b1.w) || r(b0.h) !== r(b1.h)) out.push(`resized to ${r(b1.w)}×${r(b1.h)} at (${r(b1.x)},${r(b1.y)})`)
     else if (r(b0.x) !== r(b1.x) || r(b0.y) !== r(b1.y)) out.push(`moved to (${r(b1.x)},${r(b1.y)})`)
   }
   if ((before._text ?? '') !== (after._text ?? '')) out.push(`text ${q(before._text ?? '')} → ${q(after._text ?? '')}`)
@@ -100,7 +140,7 @@ function arrowsTouched(ops: BoardOp[]): Set<string> {
   return new Set(ops.filter((o) => o.kind !== 'update' && (o.after ?? o.before)?.type === 'arrow').map((o) => o.id))
 }
 
-function describeOp(op: BoardOp, board: Map<string, BoardRecord>, ids: IdMap, skipArrows: Set<string>): string | null {
+function describeOp(op: BoardOp, board: Map<string, BoardRecord>, ids: IdMap, skipArrows: Set<string>, withPath = false): string | null {
   const rec = (op.after ?? op.before)!
   if (rec.typeName === 'binding') {
     if (skipArrows.has(rec.fromId!)) return null
@@ -108,7 +148,7 @@ function describeOp(op: BoardOp, board: Map<string, BoardRecord>, ids: IdMap, sk
     if (op.kind === 'remove') return `~ ${describeBinding(rec, ids, 'detached from')}`
     return null
   }
-  if (op.kind === 'add') return `+ ${describeShape(board.get(op.id) ?? op.after!, board, ids)}`
+  if (op.kind === 'add') return `+ ${describeShape(board.get(op.id) ?? op.after!, board, ids, withPath)}`
   if (op.kind === 'remove') return describeRemoved(op.before!, ids)
   return describeChange(op.before!, op.after!, board, ids)
 }
@@ -121,12 +161,15 @@ const fmtT = (ms: number) => {
 /** Interleave speech and drawing into one timeline. */
 export function timeline(words: Word[], ops: BoardOp[], board: Map<string, BoardRecord>, ids: IdMap): string {
   const skip = arrowsTouched(ops)
-  type Ev = { t: number; word?: Word; line?: string }
+  type Ev = { t: number; word?: Word; line?: string; span?: string }
   const evs: Ev[] = [
     ...words.map((w) => ({ t: w.start, word: w })),
     ...ops.flatMap((op) => {
       const line = describeOp(op, board, ids, skip)
-      return line ? [{ t: op.t, line }] : []
+      if (!line) return []
+      // Show how long a gesture took when it took a while (a stroke drawn slowly, a long drag).
+      const span = op.tEnd !== undefined && op.tEnd - op.t > 400 ? `–${fmtT(op.tEnd)}` : ''
+      return [{ t: op.t, line, span }]
     }),
   ].sort((a, b) => a.t - b.t)
 
@@ -145,7 +188,7 @@ export function timeline(words: Word[], ops: BoardOp[], board: Map<string, Board
       phrase.push(ev.word)
     } else {
       flush()
-      lines.push(`${fmtT(ev.t)}   ${ev.line}`)
+      lines.push(`${fmtT(ev.t)}${ev.span ?? ''}   ${ev.line}`)
     }
   }
   flush()
@@ -167,7 +210,7 @@ export function netDiff(ops: BoardOp[], board: Map<string, BoardRecord>, ids: Id
     else if (before && after) folded.push({ t: first.t, kind: 'update', id, before, after })
   }
   const skip = arrowsTouched(folded)
-  const lines = folded.map((op) => describeOp(op, board, ids, skip)).filter(Boolean)
+  const lines = folded.map((op) => describeOp(op, board, ids, skip, true)).filter(Boolean)
   return lines.length ? lines.join('\n') : '(no net change)'
 }
 
@@ -180,5 +223,5 @@ export function describeBoard(board: Map<string, BoardRecord>, ids: IdMap): stri
     const ka = key(a), kb = key(b)
     return ka[0] - kb[0] || ka[1] - kb[1] || ka[2] - kb[2]
   })
-  return shapes.map((s) => describeShape(s, board, ids)).join('\n')
+  return shapes.map((s) => describeShape(s, board, ids, true)).join('\n')
 }

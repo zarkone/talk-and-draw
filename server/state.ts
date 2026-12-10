@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { WebSocket } from 'ws'
-import type { ApplyOp, BoardRecord, BrowserToServer, ServerToBrowser, TurnUpload } from '../shared/protocol.ts'
+import type { ApplyOp, BoardRecord, Box, BrowserToServer, ImageParams, PageInfo, ServerToBrowser, TurnUpload } from '../shared/protocol.ts'
 import { describeBoard, netDiff, timeline, type Word } from './describe.ts'
 import { IdMap } from './ids.ts'
 import { transcribe } from './transcribe.ts'
@@ -16,6 +16,7 @@ export const ids = new IdMap(path.join(DATA, 'ids.json'))
 
 const BOARD_FILE = path.join(DATA, 'board.json')
 export let board = new Map<string, BoardRecord>()
+export let page: PageInfo | undefined
 let boardSaveTimer: NodeJS.Timeout | undefined // declared before the first setBoard call below
 if (fs.existsSync(BOARD_FILE)) setBoard(JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8')))
 
@@ -26,7 +27,13 @@ function setBoard(records: BoardRecord[]) {
   boardSaveTimer = setTimeout(() => fs.writeFileSync(BOARD_FILE, JSON.stringify(records)), 500)
 }
 
-export const boardText = () => describeBoard(board, ids)
+export function boardText() {
+  const head = page ? `Page "${page.current.name}"${page.all.length > 1 ? ` (pages: ${page.all.map((p) => p.name).join(', ')})` : ''}\n` : ''
+  return head + describeBoard(board, ids)
+}
+
+/** tldraw id -> short id for every shape on the board, for image badges. */
+export const shortLabels = () => Object.fromEntries([...board.values()].filter((r) => r.typeName === 'shape').map((r) => [r.id, ids.short(r.id)]))
 
 // ---------------------------------------------------------------- browser link
 
@@ -39,7 +46,10 @@ export function attachBrowser(ws: WebSocket) {
   browser = ws
   ws.on('message', (raw) => {
     const msg = JSON.parse(String(raw)) as BrowserToServer
-    if (msg.type === 'board') setBoard(msg.records)
+    if (msg.type === 'board') {
+      setBoard(msg.records)
+      page = msg.page
+    }
     else if (msg.type === 'rpc-result') {
       const p = pending.get(msg.id)
       pending.delete(msg.id)
@@ -57,7 +67,7 @@ export function send(msg: ServerToBrowser) {
   browser?.send(JSON.stringify(msg))
 }
 
-function rpc<T>(method: 'apply' | 'image', params: any, timeoutMs = 15000): Promise<T> {
+function rpc<T>(method: 'apply' | 'image' | 'page' | 'camera', params: any, timeoutMs = 15000): Promise<T> {
   if (!browser) return Promise.reject(new Error('The whiteboard is not open in a browser. Ask the user to open it.'))
   const id = ++rpcSeq
   return new Promise<T>((resolve, reject) => {
@@ -69,13 +79,34 @@ function rpc<T>(method: 'apply' | 'image', params: any, timeoutMs = 15000): Prom
   })
 }
 
-export const applyOps = (ops: ApplyOp[]) => rpc<{ ok: true; board: BoardRecord[] }>('apply', { ops }).then((r) => {
+type BoardResult = { board: BoardRecord[]; page: PageInfo }
+const takeBoard = <T extends BoardResult>(r: T) => {
   setBoard(r.board)
+  page = r.page
   return r
-})
+}
 
-/** PNG (base64) of the board, or of some shapes (tldraw ids). */
-export const boardImage = (longIds?: string[]) => rpc<{ png: string | null }>('image', { ids: longIds }, 30000)
+export const applyOps = (ops: ApplyOp[]) => rpc<BoardResult>('apply', { ops }).then(takeBoard)
+
+/** Create a page and switch to it, or switch to an existing page. */
+export const pageOp = (p: { create?: string; go?: string }) => rpc<BoardResult>('page', p).then(takeBoard)
+
+/** Move the user's view to some shapes (tldraw ids), or to the whole page. */
+export const zoomTo = (longIds?: string[]) => rpc<{ ok: true }>('camera', { ids: longIds })
+
+/** PNG (base64) of the board, of some shapes, or of an area. */
+export const boardImage = (p: ImageParams) => rpc<{ png: string | null }>('image', p, 30000)
+
+/** The page area around some strokes, with room for what they point at. */
+function areaAround(recs: BoardRecord[]): Box | undefined {
+  const bs = recs.map((r) => r._b).filter((b): b is Box => !!b)
+  if (!bs.length) return undefined
+  const x0 = Math.min(...bs.map((b) => b.x)), y0 = Math.min(...bs.map((b) => b.y))
+  const x1 = Math.max(...bs.map((b) => b.x + b.w)), y1 = Math.max(...bs.map((b) => b.y + b.h))
+  const pad = Math.max(150, 0.3 * Math.max(x1 - x0, y1 - y0))
+  const w = Math.max(x1 - x0 + 2 * pad, 700), h = Math.max(y1 - y0 + 2 * pad, 450)
+  return { x: (x0 + x1) / 2 - w / 2, y: (y0 + y1) / 2 - h / 2, w, h }
+}
 
 // ---------------------------------------------------------------- turns
 
@@ -114,8 +145,23 @@ export function addTurn(up: TurnUpload): number {
   const ext = up.audioMime.includes('ogg') ? 'ogg' : 'webm'
   const audio = turnPath(n, ext)
   fs.writeFileSync(audio, Buffer.from(up.audioBase64, 'base64'))
-  if (up.imageBase64) fs.writeFileSync(turnPath(n, 'png'), Buffer.from(up.imageBase64, 'base64'))
-  fs.writeFileSync(turnPath(n, 'ops.json'), JSON.stringify({ ops: up.ops, board: up.board }))
+  fs.writeFileSync(turnPath(n, 'ops.json'), JSON.stringify({ ops: up.ops, board: up.board, page: up.page }))
+
+  // Short ids now, in the order things appeared, so the image badges match the text.
+  for (const r of up.board) if (r.typeName === 'shape') ids.short(r.id)
+  for (const op of up.ops) if ((op.after ?? op.before)?.typeName === 'shape') ids.short(op.id)
+
+  // Freehand strokes are easier to read in a picture: ask the browser for the area around them now,
+  // while the board still looks as it did at the end of the turn.
+  const strokes = up.ops.map((o) => o.after).filter((r): r is BoardRecord => !!r && (r.type === 'draw' || r.type === 'highlight'))
+  const area = areaAround(strokes)
+  const labels = Object.fromEntries(up.board.filter((r) => r.typeName === 'shape').map((r) => [r.id, ids.short(r.id)]))
+  const image = area
+    ? boardImage({ bounds: area, labels }).then(
+        (r) => r.png ?? undefined,
+        (e) => (console.error('turn image failed', e), undefined),
+      )
+    : Promise.resolve(undefined)
 
   processing = processing.then(async () => {
     send({ type: 'status', text: `turn ${n}: transcribing…` })
@@ -127,19 +173,20 @@ export function addTurn(up: TurnUpload): number {
       note = `\n(transcription failed: ${(e as Error).message.split('\n')[0]})`
     }
     const finalBoard = new Map(up.board.map((r) => [r.id, r]))
-    for (const r of up.board) if (r.typeName === 'shape') ids.short(r.id)
-    for (const op of up.ops) if ((op.after ?? op.before)?.typeName === 'shape') ids.short(op.id)
+    const png = await image
+    if (png) fs.writeFileSync(turnPath(n, 'png'), Buffer.from(png, 'base64'))
     const text = [
       `[turn ${n}, ${(up.durationMs / 1000).toFixed(1)}s, ${up.startedAt}]`,
       '',
+      ...(up.page && up.page.all.length > 1 ? [`Page "${up.page.current.name}"`, ''] : []),
       'Timeline (speech in quotes; + added, ~ changed, - deleted):',
       timeline(words, up.ops, finalBoard, ids) || '(nothing said or drawn)',
       '',
       'Net change in this turn:',
       netDiff(up.ops, finalBoard, ids),
-      up.imageBase64 ? '\n(The turn has freehand strokes: an image of the board follows.)' : '',
+      png ? '\n(The turn has freehand strokes: an image of the area around them follows. Purple badges show short ids; a stroke\'s badge sits where the pen went down.)' : '',
     ].join('\n') + note
-    const turn: Turn = { n, startedAt: up.startedAt, durationMs: up.durationMs, words, text, hasImage: !!up.imageBase64 }
+    const turn: Turn = { n, startedAt: up.startedAt, durationMs: up.durationMs, words, text, hasImage: !!png }
     fs.writeFileSync(turnPath(n, 'json'), JSON.stringify(turn, null, 1))
     send({ type: 'status', text: `turn ${n} ready for Claude` })
     const w = waiters

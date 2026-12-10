@@ -18,12 +18,28 @@ export interface BoardRecord {
   _b?: { x: number; y: number; w: number; h: number }
   /** Plain text of richText / name, computed by the editor. */
   _text?: string
+  /** Freehand strokes: the path in page coordinates, simplified. */
+  _pts?: [number, number][]
+}
+
+export interface Box {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface PageInfo {
+  current: { id: string; name: string }
+  all: { id: string; name: string }[]
 }
 
 /** One user gesture on one record, after coalescing. */
 export interface BoardOp {
   /** ms since the turn started (same clock as the audio). */
   t: number
+  /** ms since the turn started, when the gesture ended. */
+  tEnd?: number
   kind: 'add' | 'update' | 'remove'
   id: string
   before?: BoardRecord
@@ -37,14 +53,13 @@ export interface TurnUpload {
   audioMime: string
   ops: BoardOp[]
   board: BoardRecord[]
-  /** PNG of the board, sent when the turn has freehand strokes. */
-  imageBase64?: string
+  page?: PageInfo
 }
 
 /** A shape Claude asks to create. Ids are short ids (s12) or refs within one call. */
 export interface ShapeSpec {
   ref?: string
-  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame'
+  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame' | 'line'
   geo?: string
   x?: number
   y?: number
@@ -57,20 +72,46 @@ export interface ShapeSpec {
   size?: string
   from?: string | { x: number; y: number }
   to?: string | { x: number; y: number }
+  /** Arrows. */
+  from_side?: Side
+  to_side?: Side
+  bend?: number
+  start_head?: string
+  end_head?: string
+  kind?: 'arc' | 'elbow'
+  label_pos?: number
+  /** Lines: page points; smooth = a cubic spline through them. */
+  points?: { x: number; y: number }[]
+  smooth?: boolean
 }
+
+export type Side = 'top' | 'bottom' | 'left' | 'right' | 'center'
+
+export type ShapePatch = Partial<Pick<ShapeSpec, 'x' | 'y' | 'w' | 'h' | 'text' | 'color' | 'fill' | 'geo' | 'dash' | 'size' | 'bend' | 'start_head' | 'end_head' | 'kind' | 'label_pos'>>
 
 /** What the server sends the browser to apply. Ids here are tldraw ids. */
 export type ApplyOp =
   | { op: 'create'; id: string; spec: ShapeSpec & { from?: string | { x: number; y: number }; to?: string | { x: number; y: number } } }
-  | { op: 'update'; id: string; patch: Partial<Pick<ShapeSpec, 'x' | 'y' | 'w' | 'h' | 'text' | 'color' | 'fill' | 'geo' | 'dash' | 'size'>> }
+  | { op: 'update'; id: string; patch: ShapePatch }
   | { op: 'delete'; id: string }
 
 export type ServerToBrowser =
   | { type: 'rpc'; id: number; method: 'apply'; params: { ops: ApplyOp[] } }
-  | { type: 'rpc'; id: number; method: 'image'; params: { ids?: string[] } }
+  | { type: 'rpc'; id: number; method: 'image'; params: ImageParams }
+  | { type: 'rpc'; id: number; method: 'page'; params: { create?: string; go?: string } }
+  | { type: 'rpc'; id: number; method: 'camera'; params: { ids?: string[] } }
   | { type: 'say'; text: string }
   | { type: 'status'; text: string }
 
 export type BrowserToServer =
-  | { type: 'board'; records: BoardRecord[] }
+  | { type: 'board'; records: BoardRecord[]; page: PageInfo }
   | { type: 'rpc-result'; id: number; result?: any; error?: string }
+
+export interface ImageParams {
+  /** tldraw ids to include; default: every shape on the page (or in `bounds`). */
+  ids?: string[]
+  /** Crop to this page area. */
+  bounds?: Box
+  /** tldraw id -> short id: drawn as small badges on the image. */
+  labels?: Record<string, string>
+}

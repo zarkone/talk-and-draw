@@ -1,6 +1,6 @@
 import type { Editor, TLRecord } from 'tldraw'
 import type { BoardOp, BoardRecord, BrowserToServer, ServerToBrowser, TurnUpload } from '../shared/protocol.ts'
-import { applyOps, cached, exportPng, isFreehand, serialize, serializeBoard } from './board.ts'
+import { applyOps, cached, exportPng, pageInfo, pageOp, serialize, serializeBoard, zoomTo } from './board.ts'
 
 /** Two events on one record closer than this are one gesture. */
 const GESTURE_GAP_MS = 800
@@ -33,12 +33,13 @@ let editor: Editor | undefined
 
 let ws: WebSocket | undefined
 const wsSend = (m: BrowserToServer) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))
+const sendBoard = (e: Editor) => wsSend({ type: 'board', records: serializeBoard(e), page: pageInfo(e) })
 
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
   ws.onopen = () => {
     set({ connected: true })
-    if (editor) wsSend({ type: 'board', records: serializeBoard(editor) })
+    if (editor) sendBoard(editor)
   }
   ws.onclose = () => {
     set({ connected: false })
@@ -54,9 +55,15 @@ function connect() {
         let result: unknown
         if (msg.method === 'apply') {
           applyOps(editor, msg.params.ops)
-          result = { ok: true, board: serializeBoard(editor) }
+          result = { ok: true, board: serializeBoard(editor), page: pageInfo(editor) }
+        } else if (msg.method === 'page') {
+          pageOp(editor, msg.params)
+          result = { board: serializeBoard(editor), page: pageInfo(editor) }
+        } else if (msg.method === 'camera') {
+          zoomTo(editor, msg.params.ids)
+          result = { ok: true }
         } else {
-          result = { png: await exportPng(editor, msg.params.ids) }
+          result = { png: await exportPng(editor, msg.params) }
         }
         wsSend({ type: 'rpc-result', id: msg.id, result })
       } catch (e) {
@@ -71,14 +78,22 @@ function connect() {
 export function attachEditor(e: Editor) {
   editor = e
   if (!ws) connect()
-  else wsSend({ type: 'board', records: serializeBoard(e) })
+  else sendBoard(e)
 
-  // Keep the server's mirror fresh: any document change, from anyone.
+  // Keep the server's mirror fresh: any document change, from anyone, and page switches.
   let timer: ReturnType<typeof setTimeout> | undefined
-  const unMirror = e.store.listen(() => {
+  const refresh = () => {
     clearTimeout(timer)
-    timer = setTimeout(() => wsSend({ type: 'board', records: serializeBoard(e) }), 300)
-  }, { scope: 'document' })
+    timer = setTimeout(() => sendBoard(e), 300)
+  }
+  const unMirror = e.store.listen(refresh, { scope: 'document' })
+  let pageId = e.getCurrentPageId()
+  const unPage = e.store.listen(() => {
+    if (e.getCurrentPageId() !== pageId) {
+      pageId = e.getCurrentPageId()
+      refresh()
+    }
+  }, { scope: 'session' })
 
   // User gestures, only while recording. Claude's edits come in as "remote" and are skipped.
   const unOps = e.store.listen(({ changes }) => {
@@ -98,6 +113,7 @@ export function attachEditor(e: Editor) {
   serializeBoard(e)
   return () => {
     unMirror()
+    unPage()
     unOps()
   }
 }
@@ -174,8 +190,8 @@ export async function stopRecording() {
 
   const blob = new Blob(r.chunks, { type: r.recorder.mimeType })
   const audioBase64 = await blobToBase64(blob)
-  const ops: BoardOp[] = r.ops.map(({ lastT: _, ...op }) => op)
-  const freehand = ops.some((o) => isFreehand(o.after) || isFreehand(o.before))
+  const ops: BoardOp[] = r.ops.map(({ lastT, ...op }) => ({ ...op, tEnd: lastT }))
+  // The server asks for an image of the strokes afterwards: it knows the short ids for the badges.
   const upload: TurnUpload = {
     startedAt: r.startedAt,
     durationMs,
@@ -183,7 +199,7 @@ export async function stopRecording() {
     audioMime: r.recorder.mimeType,
     ops,
     board: serializeBoard(editor),
-    imageBase64: freehand ? ((await exportPng(editor)) ?? undefined) : undefined,
+    page: pageInfo(editor),
   }
   try {
     const res = await fetch('/api/turn', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(upload) })

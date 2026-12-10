@@ -26,12 +26,14 @@ Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
 
 | tool | what it does |
 |---|---|
-| `wait_for_turn` | waits for the next turn; returns the timeline, the net diff, and a PNG if there are freehand strokes |
+| `wait_for_turn` | waits for the next turn; returns the timeline, the net diff, and, if there are freehand strokes, a crop of the area around them with short-id badges |
 | `get_turn` | reads turn N again |
 | `get_board` | the whole board as text, one line per shape |
-| `get_board_image` | PNG of the board, or of some shapes |
-| `create_shapes` | boxes, ellipses, text, notes, frames, and arrows bound to shapes |
+| `get_board_image` | PNG of the board, of some shapes, or of an area, with short-id badges |
+| `create_shapes` | boxes, ellipses, text, notes, frames, lines (smooth splines), and arrows bound to shapes (bend, heads, elbow, sides, label position) |
 | `update_shapes` / `delete_shapes` | by short id |
+| `new_page` / `go_to_page` | one page per topic; switches the user's view too |
+| `zoom_to` | moves the user's view to some shapes |
 | `say` | shows a message on the board |
 
 ## A turn, as Claude sees it
@@ -60,6 +62,8 @@ Net change in this turn:
 - `src/board.ts`: tldraw records to JSON; applies Claude's edits as "remote" changes
 - `server/state.ts`: board mirror, turns on disk, calls into the browser
 - `server/describe.ts`: records to text, timeline merge, net diff
+- `server/strokes.ts`: reads freehand strokes: form (line, circle, arrow, bracket, …) and relations (around, from/to, pointing at, under, over)
+- `shared/geom.ts`: path simplification (Ramer–Douglas–Peucker)
 - `server/ids.ts`: tldraw id ↔ short id map
 - `server/mcp.ts`: MCP tools
 - `data/`: `ids.json`, `board.json`, `turns/NNNN.{webm,json,ops.json,png}`

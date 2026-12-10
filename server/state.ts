@@ -223,28 +223,39 @@ export function addTurn(up: TurnUpload): number {
     fs.writeFileSync(turnPath(n, 'json'), JSON.stringify(turn, null, 1))
     const target = to ? getAgent(to) : undefined
     send({ type: 'status', text: to ? `turn ${n} ready for ${to}${target && !target.waiting ? ' (not listening now)' : ''}` : `turn ${n} ready (no agent picked)` })
-    const w = waiters
-    waiters = []
-    w.forEach((f) => f())
+    wakeWaiters()
   }).catch((e) => console.error('turn processing failed', e))
   return n
 }
 
+/** The newest wait_for_turn call of each agent: an older call still open is dead (the client gave up on it). */
+const currentWait = new Map<string, object>()
+
 /**
  * The next turn for this agent, waiting up to timeoutMs for one: a turn sent to it,
  * or a turn sent to nobody that no other agent took. Turns for other agents are skipped.
+ * `after` is the last turn the agent received; a turn after it is sent again even if the
+ * server already sent it once (that answer may have been lost).
  */
-export async function nextTurn(agent: Agent, timeoutMs: number, signal?: AbortSignal): Promise<Turn | undefined> {
+export async function nextTurn(agent: Agent, timeoutMs: number, signal?: AbortSignal, after?: number): Promise<Turn | 'superseded' | undefined> {
   const deadline = Date.now() + timeoutMs
+  // A new call from the same agent ends its older one, so a turn never goes to a dead call.
+  const me = {}
+  currentWait.set(agent.name, me)
+  wakeWaiters()
+  let from = after ?? agent.cursor
   touch(agent, +1)
   try {
     while (true) {
-      for (let n = agent.cursor + 1; n <= turnCount; n++) {
+      if (currentWait.get(agent.name) !== me) return 'superseded'
+      for (let n = from + 1; n <= turnCount; n++) {
         const t = readTurn(n)
         if (!t) break // still being transcribed; turns are processed in order
+        from = n
         setCursor(agent, n)
-        if (t.to ? t.to !== agent.name : !!t.takenBy) continue
-        if (!t.to) fs.writeFileSync(turnPath(n, 'json'), JSON.stringify({ ...t, takenBy: agent.name }, null, 1))
+        const mine = t.to ? t.to === agent.name : !t.takenBy || t.takenBy === agent.name
+        if (!mine) continue
+        if (!t.to && !t.takenBy) fs.writeFileSync(turnPath(n, 'json'), JSON.stringify({ ...t, takenBy: agent.name }, null, 1))
         send({ type: 'status', text: `${agent.name} is reading turn ${t.n}` })
         return t
       }
@@ -261,8 +272,15 @@ export async function nextTurn(agent: Agent, timeoutMs: number, signal?: AbortSi
       })
     }
   } finally {
+    if (currentWait.get(agent.name) === me) currentWait.delete(agent.name)
     touch(agent, -1)
   }
+}
+
+function wakeWaiters() {
+  const w = waiters
+  waiters = []
+  w.forEach((f) => f())
 }
 
 export const browserConnected = () => !!browser

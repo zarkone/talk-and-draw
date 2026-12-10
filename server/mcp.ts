@@ -222,13 +222,15 @@ export function buildMcpServer() {
       ].join(' '),
       inputSchema: {
         agent: z.string().describe('The name you attached with.'),
+        after: z.number().int().min(0).optional().describe('The number of the last turn you received ([turn N, …]). A lost answer is then sent again. Omit on the first call.'),
         timeout_seconds: z.number().min(1).max(3600).optional().describe('Default 240.'),
       },
     },
-    async ({ agent, timeout_seconds }, extra) => {
+    async ({ agent, after, timeout_seconds }, extra) => {
       // Attach on the fly, so a session that lost its registration (server restart, old data) keeps working.
       const a = getAgent(agent) ?? attach({ name: agent }, latestTurn())
-      const t = await nextTurn(a, (timeout_seconds ?? 240) * 1000, extra.signal)
+      const t = await nextTurn(a, (timeout_seconds ?? 240) * 1000, extra.signal, after)
+      if (t === 'superseded') return { content: [text('A newer wait_for_turn call from this agent took over; this one ended.')] }
       if (!t) {
         const act = activeAgent()?.name
         const note = act && act !== agent ? ` The user has picked "${act}", so turns go there.` : ''

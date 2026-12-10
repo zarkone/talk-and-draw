@@ -30,9 +30,11 @@ back. Usually the questions are about the repository you are working in.
 
 ## The loop
 
-1. Call `wait_for_turn` with `agent` = your name (default timeout 240 s). If
-   it returns "no new turn", call it again. Do not stop the loop on your own.
-   You get only the turns recorded while the user had picked you.
+1. Call `wait_for_turn` with `agent` = your name and `after` = the number of
+   the last turn you received (`[turn N, …]`; omit it on the first call).
+   Default timeout 240 s. If it returns "no new turn", call it again. Do not
+   stop the loop on your own. You get only the turns recorded while the user
+   had picked you. Make one call at a time: a new call ends your older one.
 2. Read the turn (see "Reading a turn").
 3. Do the work: read code, search, run read-only commands, as the question needs.
 4. Answer in your reply, **and** put the answer on the board when a picture

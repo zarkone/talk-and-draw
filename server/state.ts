@@ -81,7 +81,7 @@ export function send(msg: ServerToBrowser) {
   browser?.send(JSON.stringify(msg))
 }
 
-function rpc<T>(method: 'apply' | 'image' | 'page' | 'camera', params: any, timeoutMs = 15000): Promise<T> {
+function rpc<T>(method: 'apply' | 'image' | 'page' | 'camera' | 'play', params: any, timeoutMs = 15000): Promise<T> {
   if (!browser) return Promise.reject(new Error('The whiteboard is not open in a browser. Ask the user to open it.'))
   const id = ++rpcSeq
   return new Promise<T>((resolve, reject) => {
@@ -107,6 +107,10 @@ export const pageOp = (p: { create?: string; go?: string }) => rpc<BoardResult>(
 
 /** Move the user's view to some shapes (tldraw ids), or to the whole page. */
 export const zoomTo = (longIds?: string[]) => rpc<{ ok: true }>('camera', { ids: longIds })
+
+/** Play a flow on the board: hint each step's shapes and run the laser along them. Resolves when it is over. */
+export const playFlow = (steps: { ids: string[]; say: string }[], stepMs: number) =>
+  rpc<{ ok: true }>('play', { steps, stepMs }, steps.length * stepMs + 15000)
 
 /** PNG (base64) of the board, of some shapes, or of an area. */
 export const boardImage = (p: ImageParams) => rpc<{ png: string | null }>('image', p, 30000)

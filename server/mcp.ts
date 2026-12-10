@@ -6,7 +6,7 @@ import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
 import { MARK_TYPES, markSpecs } from './marks.ts'
 import { layoutSequence, layoutTable, MESSAGE_STYLES } from './structures.ts'
 import { CUSTOM_GEOS } from '../shared/protocol.ts'
-import { view, applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
+import { view, playFlow, applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
 const COLORS = ['black', 'grey', 'light-violet', 'violet', 'blue', 'light-blue', 'yellow', 'orange', 'green', 'light-green', 'light-red', 'red', 'white'] as const
 const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud', ...CUSTOM_GEOS] as const
@@ -524,6 +524,34 @@ export function buildMcpServer() {
       try {
         await zoomTo(shorts?.map(resolve))
         return { content: [text('done')] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'play_flow',
+    {
+      description: [
+        'Walk the user through a path on the board, step by step: each step outlines its shapes, runs a laser dot along its arrows',
+        '(start to end, so the direction shows) or around its other shapes, and shows its text as a caption ("2/5 · …").',
+        'Nothing on the board changes. Use it to explain a request path, a failure, a pattern: after you draw, or on the user\'s own diagram.',
+        'Returns when the flow is over (about steps × step_ms).',
+      ].join(' '),
+      inputSchema: {
+        steps: z.array(z.object({
+          ids: z.array(z.string()).min(1).describe('Short ids: usually one arrow, or an arrow and the shape it reaches.'),
+          say: z.string().describe('The caption for this step: one short sentence.'),
+        })).min(1).max(20),
+        step_ms: z.number().min(800).max(10000).optional().describe('Time per step. Default 2500.'),
+      },
+    },
+    async ({ steps, step_ms }) => {
+      try {
+        const resolved = steps.map((st) => ({ ids: st.ids.map(resolve), say: st.say }))
+        await playFlow(resolved, step_ms ?? 2500)
+        return { content: [text(`Played ${steps.length} steps.`)] }
       } catch (e) {
         return fail(e)
       }

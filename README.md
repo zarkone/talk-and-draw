@@ -36,6 +36,7 @@ Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
 | `mark` | pen marks on shapes without changing them: encircle, underline, strike, cross, tick, bracket, highlight, callout, numbered steps |
 | `create_shapes` | boxes, ellipses, text, notes, frames, lines (smooth splines), and arrows bound to shapes (bend, heads, elbow, sides, label position) |
 | `update_shapes` / `delete_shapes` | by short id |
+| `play_flow` | walks through a path step by step: hint outline, a laser along each arrow, a caption; changes nothing |
 | `new_page` / `go_to_page` | one page per topic; switches the user's view too |
 | `zoom_to` | moves the user's view to some shapes |
 | `say` | shows a message on the board |
@@ -68,6 +69,8 @@ Net change in this turn:
 - `server/describe.ts`: records to text, timeline merge, net diff
 - `server/layout.ts`: `create_diagram` layout (dagre), node sizes, edge bends
 - `src/kinds.tsx`: component kinds as custom geo outlines, their icons, and the toolbar
+- `src/flow.ts`: `play_flow` in the browser (hinting, laser scribbles, captions)
+- `skills/talk-and-draw/patterns.md`: how to draw common system design patterns
 - `server/structures.ts`: sequence diagram and table layout
 - `server/marks.ts`: the pen strokes of `mark`, computed from the targets' bounds
 - `server/strokes.ts`: reads freehand strokes: form (line, circle, arrow, bracket, …) and relations (around, from/to, pointing at, under, over)

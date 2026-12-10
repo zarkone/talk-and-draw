@@ -75,9 +75,10 @@ function TalkPanel() {
 
 function ClaudePanel() {
   const s = useSession()
-  if (!s.messages.length) return null
+  if (!s.messages.length && !s.caption) return null
   return (
     <div className="claude-panel">
+      {s.caption && <div className="msg caption"><b>Flow</b> {s.caption}</div>}
       {s.messages.map((m) => (
         <div key={m.id} className="msg" onClick={() => dismiss(m.id)} title="click to dismiss">
           <b>Claude</b> {m.text}

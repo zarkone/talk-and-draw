@@ -132,6 +132,7 @@ export type ServerToBrowser =
   | { type: 'rpc'; id: number; method: 'image'; params: ImageParams }
   | { type: 'rpc'; id: number; method: 'page'; params: { create?: string; go?: string } }
   | { type: 'rpc'; id: number; method: 'camera'; params: { ids?: string[] } }
+  | { type: 'rpc'; id: number; method: 'play'; params: { steps: { ids: string[]; say: string }[]; stepMs: number } }
   | { type: 'say'; text: string }
   | { type: 'status'; text: string }
 

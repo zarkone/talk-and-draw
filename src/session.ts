@@ -1,5 +1,6 @@
 import type { Editor, TLRecord } from 'tldraw'
 import type { BoardOp, BoardRecord, BrowserToServer, PointerEvent, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
+import { playFlow } from './flow.ts'
 import { applyOps, cached, exportPng, pageInfo, pageOp, serialize, serializeBoard, zoomTo } from './board.ts'
 
 /** Two events on one record closer than this are one gesture. */
@@ -11,6 +12,8 @@ export interface SessionState {
   recordStart: number
   status: string
   messages: { id: number; text: string }[]
+  /** The current step of play_flow. */
+  caption?: string
 }
 
 let state: SessionState = { connected: false, recording: false, recordStart: 0, status: '', messages: [] }
@@ -69,6 +72,9 @@ function connect() {
           result = { board: serializeBoard(editor), page: pageInfo(editor) }
         } else if (msg.method === 'camera') {
           zoomTo(editor, msg.params.ids)
+          result = { ok: true }
+        } else if (msg.method === 'play') {
+          await playFlow(editor, msg.params.steps, msg.params.stepMs, (caption) => set({ caption }))
           result = { ok: true }
         } else {
           result = { png: await exportPng(editor, msg.params) }

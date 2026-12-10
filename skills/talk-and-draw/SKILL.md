@@ -108,9 +108,18 @@ How to read the gestures:
 
 ## Drawing
 
-Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `create_shapes`, `update_shapes`, `delete_shapes`,
+Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `play_flow`, `create_shapes`, `update_shapes`, `delete_shapes`,
 `get_board`, `get_board_image`, `new_page`, `go_to_page`, `zoom_to`, `say`.
 
+- **Patterns**: for a question about a system design pattern (cache-aside,
+  outbox, CQRS, saga, circuit breaker, rate limiter, …), read
+  `patterns.md` next to this file. It says what to draw, what to mark, which
+  flow to play, and the pitfall to name.
+- **Explain with a flow.** After you draw (or on the user's own diagram),
+  `play_flow` walks through the path: each step outlines its shapes, runs a
+  laser along its arrows, and shows a one-sentence caption. 3–7 steps, one
+  arrow (and the shape it reaches) per step. It changes nothing on the board.
+  Say the same steps in your reply, so the user can read them again.
 - **Pick the diagram type from the question:**
 
   | The question is about | Draw |

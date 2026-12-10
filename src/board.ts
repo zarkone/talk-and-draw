@@ -123,7 +123,7 @@ function create(editor: Editor, id: TLShapeId, s: ShapeSpec) {
     case 'geo':
       editor.createShape({
         id, type: 'geo', x: s.x ?? 0, y: s.y ?? 0,
-        props: strip({ geo: s.geo ?? 'rectangle', w: s.w ?? 160, h: s.h ?? 80, richText: rich, fill: s.fill, dash: s.dash, ...style }),
+        props: strip({ geo: s.geo ?? 'rectangle', w: s.w ?? 160, h: s.h ?? 80, richText: rich, fill: s.fill, dash: s.dash, align: s.align, verticalAlign: s.valign, ...style }),
       } as any)
       break
     case 'text':

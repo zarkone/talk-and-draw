@@ -80,12 +80,19 @@ export interface ShapeSpec {
   end_head?: string
   kind?: 'arc' | 'elbow'
   label_pos?: number
+  /** Label placement in a geo shape. */
+  align?: 'start' | 'middle' | 'end'
+  valign?: 'start' | 'middle' | 'end'
   /** Lines: page points; smooth = a cubic spline through them. */
   points?: { x: number; y: number }[]
   smooth?: boolean
 }
 
 export type Side = 'top' | 'bottom' | 'left' | 'right' | 'center'
+
+/** Geo outlines this app adds to tldraw, for system-design diagrams (see src/kinds.tsx). */
+export const CUSTOM_GEOS = ['database', 'queue', 'cache', 'storage', 'client', 'user', 'stack'] as const
+export type CustomGeo = (typeof CUSTOM_GEOS)[number]
 
 export type ShapePatch = Partial<Pick<ShapeSpec, 'x' | 'y' | 'w' | 'h' | 'text' | 'color' | 'fill' | 'geo' | 'dash' | 'size' | 'bend' | 'start_head' | 'end_head' | 'kind' | 'label_pos'>>
 

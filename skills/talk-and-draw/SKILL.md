@@ -95,11 +95,33 @@ How to read the gestures:
 
 ## Drawing
 
-Tools: `create_shapes`, `update_shapes`, `delete_shapes`, `get_board`,
-`get_board_image`, `new_page`, `go_to_page`, `zoom_to`, `say`.
+Tools: `create_diagram`, `create_shapes`, `update_shapes`, `delete_shapes`,
+`get_board`, `get_board_image`, `new_page`, `go_to_page`, `zoom_to`, `say`.
+
+- **Diagrams: use `create_diagram`.** For anything with more than 3 boxes,
+  give nodes, edges and groups, and let the server lay them out. Do not
+  compute coordinates yourself. It places the diagram in free space and moves
+  the user's view to it.
+  - Pick a **kind** for each node; the kind is the first thing the eye reads:
+    `service`, `worker` (many instances), `database`, `cache`, `queue`
+    (queues, logs, topics), `storage` (object/file storage), `client`, `user`,
+    `gateway`, `balancer`, `external` (third parties), `box`.
+  - **Edge style**: `sync` (a call, solid), `async` (events and messages,
+    dashed), `two-way`, `plain`. Add a second edge in the other direction for
+    a response that matters; the server bends the pair apart.
+  - **Groups** are dashed boundaries with a title: a service boundary, a
+    network, a team, a process.
+  - `label` is 1–3 words; `detail` is an optional second line (tech or role).
+  - `direction: "down"` for layered stacks and hierarchies; `right` (the
+    default) for request flows and pipelines.
+  - Use `new_page` in the same call for a new topic.
+- `get_board` names kinds directly (`s7 database "Orders DB"`), and the user
+  has the same kinds in the toolbar, so their drawings use them too.
 
 - **Look before you place.** Call `get_board` and choose empty space. Page
   coordinates; y grows downward. Leave about 80 px from the user's shapes.
+- **Small additions** (a note, one box, an arrow to the user's shape): use
+  `create_shapes`, which also takes the kinds as `geo` values.
 - **Use refs** in one `create_shapes` call, so arrows can connect shapes
   created in the same call: `{"ref": "api", ...}`, then `{"type": "arrow", "from": "api", "to": "db"}`.
 - **Frames** group parts (for example "Browser", "Server"). Create the frame,

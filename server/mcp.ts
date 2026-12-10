@@ -2,10 +2,12 @@ import { randomBytes } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
+import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
+import { CUSTOM_GEOS } from '../shared/protocol.ts'
 import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
 const COLORS = ['black', 'grey', 'light-violet', 'violet', 'blue', 'light-blue', 'yellow', 'orange', 'green', 'light-green', 'light-red', 'red', 'white'] as const
-const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud'] as const
+const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud', ...CUSTOM_GEOS] as const
 const FILLS = ['none', 'semi', 'solid', 'pattern', 'fill', 'lined-fill'] as const
 const DASHES = ['draw', 'solid', 'dashed', 'dotted'] as const
 const SIZES = ['s', 'm', 'l', 'xl'] as const
@@ -39,6 +41,8 @@ const shapeSpec = z.object({
   size: z.enum(SIZES).optional().describe('Stroke and font size.'),
   from: end.optional().describe('For arrows: start shape or point.'),
   to: end.optional().describe('For arrows: end shape or point.'),
+  align: z.enum(['start', 'middle', 'end']).optional().describe('geo: horizontal label position.'),
+  valign: z.enum(['start', 'middle', 'end']).optional().describe('geo: vertical label position.'),
   from_side: z.enum(SIDES).optional().describe('Arrows: attach the start to this side of the "from" shape. Default center (tldraw picks the edge).'),
   to_side: z.enum(SIDES).optional().describe('Arrows: attach the end to this side of the "to" shape.'),
   ...arrowStyle,
@@ -82,6 +86,7 @@ A turn gives an interleaved timeline of speech and board changes, and the net ch
 Shapes have short ids (s1, s2, …) that stay stable for the life of the board; use them in your replies and tool calls.
 Usual loop: call wait_for_turn, read it, answer the user in your reply (and draw with create_shapes if it helps), then call wait_for_turn again.
 Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap.
+For diagrams with more than 3 boxes, use create_diagram: it lays them out and draws component kinds (database, queue, cache, …) as their own outlines.
 Freehand strokes come with a reading of their form and what they touch (e.g. "freehand circle around s12, s13", "freehand arrow from s4 pointing at s9") and their path; the path starts where the pen went down. The reading is a guess from geometry: check it against the words and, when unsure, the image.`
 
 export function buildMcpServer() {
@@ -204,6 +209,78 @@ export function buildMcpServer() {
       try {
         await applyOps(shorts.map((s) => ({ op: 'delete', id: resolve(s) })))
         return { content: [text(`Deleted: ${shorts.join(', ')}`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'create_diagram',
+    {
+      description: [
+        'Draw a whole diagram at once: components, connections and boundaries. The server lays it out (layered, left to right or top down),',
+        'sizes each component for its label, and places it in free space to the right of what is on the page (or at "at").',
+        'Prefer this to create_shapes for anything with more than 3 boxes. Returns the short id of every node, group and edge.',
+        'Kinds draw as their own outlines: service = box, worker = stacked boxes (many instances), database = cylinder, cache = box with a bolt,',
+        'queue = box with message slots (queues, logs, topics), storage = bucket (object/file storage), client = browser window, user = person,',
+        'gateway = hexagon, balancer = diamond, external = cloud (third-party systems), box = plain box. Each kind has a default color.',
+        'Edge styles: sync = solid arrow (a call), async = dashed arrow (events, messages), two-way = heads at both ends, plain = no heads.',
+        'Edges between the same two nodes are bent apart (e.g. request and response). Groups draw as dashed boundaries with a title (a service boundary, a network, a team).',
+      ].join(' '),
+      inputSchema: {
+        direction: z.enum(['right', 'down']).optional().describe('Flow direction. Default right.'),
+        nodes: z.array(z.object({
+          id: z.string().describe('Your name for the node, used by edges.'),
+          label: z.string().describe('Short: 1–3 words.'),
+          detail: z.string().optional().describe('An optional second line: a few words (tech, role).'),
+          kind: z.enum(NODE_KINDS).optional().describe('Default service.'),
+          color: z.enum(COLORS).optional(),
+          group: z.string().optional().describe('The id of a group this node is inside.'),
+        })).min(1),
+        edges: z.array(z.object({
+          from: z.string().describe('A node id, or a short id of a shape already on the board.'),
+          to: z.string(),
+          label: z.string().optional().describe('1–3 words.'),
+          style: z.enum(EDGE_STYLES).optional().describe('Default sync.'),
+          color: z.enum(COLORS).optional(),
+        })).optional(),
+        groups: z.array(z.object({ id: z.string(), label: z.string(), color: z.enum(COLORS).optional() })).optional(),
+        at: point.optional().describe('Top-left corner. Default: free space right of the page content.'),
+        new_page: z.string().optional().describe('Create a page with this title first and draw there.'),
+      },
+    },
+    async ({ direction, nodes, edges, groups, at, new_page }) => {
+      try {
+        if (new_page) await pageOp({ create: new_page })
+        let origin = at
+        if (!origin) {
+          const bs = [...board.values()].filter((r) => r.typeName === 'shape' && r._b).map((r) => r._b!)
+          origin = bs.length
+            ? { x: Math.max(...bs.map((b) => b.x + b.w)) + 200, y: Math.min(...bs.map((b) => b.y)) }
+            : { x: 0, y: 0 }
+        }
+        const isExisting = (id: string) => /^s\d+$/.test(id) && !!ids.long(id) && board.has(ids.long(id)!)
+        const placed = layoutDiagram({ direction, nodes, edges, groups }, origin.x, origin.y, isExisting)
+        const refs = new Map<string, string>()
+        const ops: ApplyOp[] = placed.specs.map((spec) => {
+          const id = `shape:claude_${randomBytes(6).toString('hex')}`
+          if (spec.ref) refs.set(spec.ref, id)
+          ids.short(id)
+          return { op: 'create', id, spec }
+        })
+        const fix = (e: ShapeSpec['from']) => (typeof e === 'string' ? (refs.get(e) ?? resolve(e)) : e)
+        for (const o of ops) if (o.op === 'create' && o.spec.type === 'arrow') o.spec = { ...o.spec, from: fix(o.spec.from), to: fix(o.spec.to) }
+        await applyOps(ops)
+        await zoomTo(ops.map((o) => o.id)).catch(() => {})
+        const name = (ref: string, i: number) => {
+          const spec = placed.specs[i]
+          if (spec.type === 'arrow') return `${ref} ${typeof spec.from === 'string' ? spec.from : ''}→${typeof spec.to === 'string' ? spec.to : ''}`
+          return ref
+        }
+        const lines = ops.map((o, i) => `${name(placed.refs[i], i)} = ${ids.short(o.id)}`)
+        const b = placed.bounds
+        return { content: [text(`Drew ${nodes.length} nodes at (${Math.round(b.x)},${Math.round(b.y)}) ${Math.round(b.w)}×${Math.round(b.h)}:\n${lines.join('\n')}`)] }
       } catch (e) {
         return fail(e)
       }

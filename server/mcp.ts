@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
 import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
 import { MARK_TYPES, markSpecs } from './marks.ts'
+import { activeAgent, attach, detach, getAgent } from './agents.ts'
 import { layoutSequence, layoutTable, MESSAGE_STYLES } from './structures.ts'
 import { CUSTOM_GEOS } from '../shared/protocol.ts'
 import { view, playFlow, applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
@@ -170,7 +171,8 @@ async function createAll(specs: ShapeSpec[], refNames: string[]): Promise<string
 const INSTRUCTIONS = `A shared tldraw whiteboard. The user talks and draws at the same time; each "turn" is one push-to-talk recording.
 A turn gives an interleaved timeline of speech and board changes, and the net change. Words like "this" or "here" usually refer to the change next to them in the timeline.
 Shapes have short ids (s1, s2, …) that stay stable for the life of the board; use them in your replies and tool calls.
-Usual loop: call wait_for_turn, read it, answer the user in your reply (and draw with create_shapes if it helps), then call wait_for_turn again.
+Start with attach (a name, project, branch, one line about the task); the user picks which attached agent gets their turns.
+Usual loop: call wait_for_turn with your agent name, read it, answer the user in your reply (and draw with create_shapes if it helps), then call wait_for_turn again.
 Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap; it also gives the user's view (the page area they see), so put new things there.
 In a turn, "☞ points at s7" means the pointer rested on s7 (pointing without drawing); "⌁ laser …" is a laser-pointer gesture. Both explain "this" and "here" like drawing does.
 For diagrams with more than 3 boxes, use create_diagram: it lays them out and draws component kinds (database, queue, cache, …) as their own outlines.
@@ -180,14 +182,58 @@ export function buildMcpServer() {
   const server = new McpServer({ name: 'talk-and-draw', version: '0.1.0' }, { instructions: INSTRUCTIONS })
 
   server.registerTool(
+    'attach',
+    {
+      description: [
+        'Attach this session to the board, before the first wait_for_turn. The board lists attached agents, and the user picks the one',
+        'that gets their turns. Give a name that tells sessions apart (e.g. "anysync-crdt", "ui-review"), and fill in project, branch and',
+        'about from what you know (git branch, repo directory, the task). Call it again to update the fields.',
+      ].join(' '),
+      inputSchema: {
+        name: z.string().min(1).max(40).describe('Short, unique among your sessions. Use the same name in wait_for_turn.'),
+        project: z.string().optional().describe('Repository or project, e.g. the repo directory name.'),
+        branch: z.string().optional().describe('Git branch.'),
+        about: z.string().max(120).optional().describe('One line: what this session works on.'),
+      },
+    },
+    async (info) => {
+      const a = attach(info, latestTurn())
+      const act = activeAgent()?.name
+      return { content: [text(`Attached as "${a.name}". ${act === a.name ? 'The user\'s turns come to you.' : `The user's turns go to "${act}" now; they can pick you in the board.`} Call wait_for_turn with agent "${a.name}".`)] }
+    },
+  )
+
+  server.registerTool(
+    'detach',
+    {
+      description: 'Remove this session from the board\'s agent list, e.g. when the user tells you to stop listening.',
+      inputSchema: { agent: z.string() },
+    },
+    async ({ agent }) => ({ content: [text(detach(agent) ? `"${agent}" detached.` : `no agent "${agent}"`)] }),
+  )
+
+  server.registerTool(
     'wait_for_turn',
     {
-      description: 'Wait for the next turn the user records (speech + drawing), and return it. Returns immediately if an unread turn exists. Returns "no new turn" on timeout; then call it again.',
-      inputSchema: { timeout_seconds: z.number().min(1).max(3600).optional().describe('Default 240.') },
+      description: [
+        'Wait for the next turn the user records (speech + drawing) for this agent, and return it. Call attach first.',
+        'Only turns recorded while the user had picked this agent arrive here. Returns immediately if one is waiting.',
+        'Returns "no new turn" on timeout; then call it again.',
+      ].join(' '),
+      inputSchema: {
+        agent: z.string().describe('The name you attached with.'),
+        timeout_seconds: z.number().min(1).max(3600).optional().describe('Default 240.'),
+      },
     },
-    async ({ timeout_seconds }, extra) => {
-      const t = await nextTurn((timeout_seconds ?? 240) * 1000, extra.signal)
-      if (!t) return { content: [text(`No new turn yet (latest turn: ${latestTurn()}). Call wait_for_turn again to keep listening.`)] }
+    async ({ agent, timeout_seconds }, extra) => {
+      // Attach on the fly, so a session that lost its registration (server restart, old data) keeps working.
+      const a = getAgent(agent) ?? attach({ name: agent }, latestTurn())
+      const t = await nextTurn(a, (timeout_seconds ?? 240) * 1000, extra.signal)
+      if (!t) {
+        const act = activeAgent()?.name
+        const note = act && act !== agent ? ` The user has picked "${act}", so turns go there.` : ''
+        return { content: [text(`No new turn yet (latest turn: ${latestTurn()}).${note} Call wait_for_turn again to keep listening.`)] }
+      }
       return turnContent(t)
     },
   )
@@ -562,10 +608,10 @@ export function buildMcpServer() {
     'say',
     {
       description: 'Show a short message in a panel on the whiteboard, so the user sees it without looking at the terminal.',
-      inputSchema: { text: z.string() },
+      inputSchema: { text: z.string(), agent: z.string().optional().describe('Your agent name: the panel shows it.') },
     },
-    async ({ text: t }) => {
-      send({ type: 'say', text: t })
+    async ({ text: t, agent }) => {
+      send({ type: 'say', text: t, from: agent })
       return { content: [text(browserConnected() ? 'shown' : 'whiteboard not open; message not shown')] }
     },
   )

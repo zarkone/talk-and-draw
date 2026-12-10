@@ -14,22 +14,33 @@ back. Usually the questions are about the repository you are working in.
 
 1. Make sure the tools exist: `mcp__talk-and-draw__wait_for_turn` and the others.
    If they do not, tell the user how to connect (see "Setup" below) and stop.
-2. Call `get_board` once. It says if the whiteboard is open in a browser, and
+2. **Attach.** Call `attach` with:
+   - `name`: short, and different from the user's other sessions. Use the
+     repo and the topic, e.g. `anysync-crdt`, `ui-review`.
+   - `project`: the repository directory name.
+   - `branch`: from `git branch --show-current`.
+   - `about`: one line about what this session works on.
+   The board lists attached agents; the user picks the one that gets their
+   turns with a radio button next to Talk. If `attach` says the turns go to
+   another agent, tell the user to pick you in the board.
+3. Call `get_board` once. It says if the whiteboard is open in a browser, and
    what is already on it.
-3. Tell the user, in one line, that you are listening. Use `say` too, so they
-   see it on the board.
+4. Tell the user, in one line, that you are listening. Use `say` (with
+   `agent` set to your name) too, so they see it on the board.
 
 ## The loop
 
-1. Call `wait_for_turn` (default timeout 240 s). If it returns "no new turn",
-   call it again. Do not stop the loop on your own.
+1. Call `wait_for_turn` with `agent` = your name (default timeout 240 s). If
+   it returns "no new turn", call it again. Do not stop the loop on your own.
+   You get only the turns recorded while the user had picked you.
 2. Read the turn (see "Reading a turn").
 3. Do the work: read code, search, run read-only commands, as the question needs.
 4. Answer in your reply, **and** put the answer on the board when a picture
    helps (see "Drawing"). Use `say` for a one-line summary the user sees on the board.
 5. Go back to step 1.
 
-Stop the loop only when the user tells you to.
+Stop the loop only when the user tells you to. Then call `detach`, so the
+board does not list you any more.
 
 ## Reading a turn
 

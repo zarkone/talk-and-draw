@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Tldraw, useEditor, type TLComponents, type TLUiOverrides } from 'tldraw'
 import { GeoWithKinds, ToolbarWithKinds, kindAssetUrls, kindTranslations } from './kinds.tsx'
-import { attachEditor, dismiss, getState, subscribe, toggleRecording } from './session.ts'
+import { attachEditor, detachAgent, dismiss, getState, selectAgent, subscribe, toggleRecording } from './session.ts'
 
 const useSession = () => useSyncExternalStore(subscribe, getState)
 
@@ -68,7 +68,47 @@ function TalkPanel() {
       >
         {s.recording ? <>■ Send <Elapsed since={s.recordStart} /></> : '● Talk'}
       </button>
+      <AgentPicker />
       {s.status && !s.recording && <span className="status">{s.status}</span>}
+    </div>
+  )
+}
+
+const ago = (t: number) => {
+  const s = Math.round((Date.now() - t) / 1000)
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`
+}
+
+/** Which Claude session gets the turns: the picked one shows next to Talk; click it for the list. */
+function AgentPicker() {
+  const s = useSession()
+  const [open, setOpen] = useState(false)
+  const active = s.agents.find((a) => a.name === s.activeAgent)
+  return (
+    <div className="agent-picker">
+      <button className={`agent-current ${active ? '' : 'none'}`} onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen(!open)}
+        title="The agent that gets your turns. Click to pick another one.">
+        → {active ? <><span className={`dot ${active.waiting ? 'on' : active.online ? 'idle' : 'off'}`} /> {active.name}</> : 'no agent'} ▾
+      </button>
+      {open && (
+        <div className="agent-list" onMouseDown={(e) => e.preventDefault()}>
+          {!s.agents.length && <div className="agent-empty">No agent attached. In Claude Code, say "listen to the board".</div>}
+          {s.agents.map((a) => (
+            <label key={a.name} className={`agent-row ${a.online ? '' : 'offline'}`}>
+              <input type="radio" name="agent" checked={a.name === s.activeAgent} onChange={() => { selectAgent(a.name); setOpen(false) }} />
+              <span className={`dot ${a.waiting ? 'on' : a.online ? 'idle' : 'off'}`}
+                title={a.waiting ? 'listening now' : a.online ? 'busy (working on a turn)' : `last seen ${ago(a.lastSeen)}`} />
+              <span className="agent-text">
+                <b>{a.name}</b>
+                {(a.project || a.branch) && <span className="agent-where">{a.project}{a.branch ? ` @ ${a.branch}` : ''}</span>}
+                {a.about && <span className="agent-about">{a.about}</span>}
+                {!a.online && <span className="agent-about">last seen {ago(a.lastSeen)}</span>}
+              </span>
+              <button className="agent-x" title="Remove from the list" onClick={(e) => { e.preventDefault(); detachAgent(a.name) }}>×</button>
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -81,7 +121,7 @@ function ClaudePanel() {
       {s.caption && <div className="msg caption"><b>Flow</b> {s.caption}</div>}
       {s.messages.map((m) => (
         <div key={m.id} className="msg" onClick={() => dismiss(m.id)} title="click to dismiss">
-          <b>Claude</b> {m.text}
+          <b>{m.from ?? 'Claude'}</b> {m.text}
         </div>
       ))}
     </div>

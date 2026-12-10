@@ -46,6 +46,18 @@ export interface BoardOp {
   after?: BoardRecord
 }
 
+/** A Claude session attached to the board, as the board lists it. */
+export interface AgentInfo {
+  name: string
+  project?: string
+  branch?: string
+  about?: string
+  online: boolean
+  /** It is in wait_for_turn now: a turn reaches it at once. */
+  waiting: boolean
+  lastSeen: number
+}
+
 /** The page area the user sees. */
 export interface View extends Box {
   zoom: number
@@ -133,12 +145,15 @@ export type ServerToBrowser =
   | { type: 'rpc'; id: number; method: 'page'; params: { create?: string; go?: string } }
   | { type: 'rpc'; id: number; method: 'camera'; params: { ids?: string[] } }
   | { type: 'rpc'; id: number; method: 'play'; params: { steps: { ids: string[]; say: string }[]; stepMs: number } }
-  | { type: 'say'; text: string }
+  | { type: 'say'; text: string; from?: string }
+  | { type: 'agents'; agents: AgentInfo[]; active?: string }
   | { type: 'status'; text: string }
 
 export type BrowserToServer =
   | { type: 'board'; records: BoardRecord[]; page: PageInfo }
   | { type: 'view'; view: View }
+  | { type: 'select-agent'; name: string }
+  | { type: 'detach-agent'; name: string }
   | { type: 'rpc-result'; id: number; result?: any; error?: string }
 
 export interface ImageParams {

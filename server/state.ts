@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { WebSocket } from 'ws'
 import type { ApplyOp, BoardRecord, Box, BrowserToServer, ImageParams, PageInfo, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
 import { describeBoard, netDiff, timeline, type Word } from './describe.ts'
+import { activeAgent, agentList, getAgent, loadAgents, onAgentsChange, select, detach, setCursor, touch, type Agent } from './agents.ts'
 import { IdMap } from './ids.ts'
 import { transcribe } from './transcribe.ts'
 
@@ -11,6 +12,12 @@ const TURNS = path.join(DATA, 'turns')
 fs.mkdirSync(TURNS, { recursive: true })
 
 export const ids = new IdMap(path.join(DATA, 'ids.json'))
+
+loadAgents(DATA)
+const sendAgents = () => send({ type: 'agents', ...agentList() })
+onAgentsChange(sendAgents)
+// "Online" fades with time, not only on events: refresh the list now and then.
+setInterval(sendAgents, 30_000).unref()
 
 // ---------------------------------------------------------------- board mirror
 
@@ -58,12 +65,15 @@ const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) 
 export function attachBrowser(ws: WebSocket) {
   browser?.close()
   browser = ws
+  queueMicrotask(sendAgents)
   ws.on('message', (raw) => {
     const msg = JSON.parse(String(raw)) as BrowserToServer
     if (msg.type === 'board') {
       setBoard(msg.records)
       page = msg.page
     } else if (msg.type === 'view') view = msg.view
+    else if (msg.type === 'select-agent') select(msg.name)
+    else if (msg.type === 'detach-agent') detach(msg.name)
     else if (msg.type === 'rpc-result') {
       const p = pending.get(msg.id)
       pending.delete(msg.id)
@@ -135,11 +145,13 @@ export interface Turn {
   words: Word[]
   text: string
   hasImage: boolean
+  /** The agent the user picked when the turn was recorded; none = the first agent that asks. */
+  to?: string
+  /** For a turn with no `to`: the agent that took it. */
+  takenBy?: string
 }
 
 let turnCount = fs.readdirSync(TURNS).filter((f) => /^\d+\.json$/.test(f)).length
-const STATE_FILE = path.join(DATA, 'state.json')
-let lastDelivered: number = fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')).lastDelivered : turnCount
 let waiters: (() => void)[] = []
 /** Turns uploaded but not yet transcribed; they keep the order of turns. */
 let processing: Promise<unknown> = Promise.resolve()
@@ -160,6 +172,8 @@ export const latestTurn = () => turnCount
 
 export function addTurn(up: TurnUpload): number {
   const n = ++turnCount
+  // The turn goes to the agent picked now, even if the user picks another one while it is transcribed.
+  const to = activeAgent()?.name
   const ext = up.audioMime.includes('ogg') ? 'ogg' : 'webm'
   const audio = turnPath(n, ext)
   fs.writeFileSync(audio, Buffer.from(up.audioBase64, 'base64'))
@@ -182,7 +196,7 @@ export function addTurn(up: TurnUpload): number {
     : Promise.resolve(undefined)
 
   processing = processing.then(async () => {
-    send({ type: 'status', text: `turn ${n}: transcribing…` })
+    send({ type: 'status', text: `turn ${n}${to ? ` → ${to}` : ''}: transcribing…` })
     let words: Word[] = []
     let note = ''
     try {
@@ -194,7 +208,7 @@ export function addTurn(up: TurnUpload): number {
     const png = await image
     if (png) fs.writeFileSync(turnPath(n, 'png'), Buffer.from(png, 'base64'))
     const text = [
-      `[turn ${n}, ${(up.durationMs / 1000).toFixed(1)}s, ${up.startedAt}]`,
+      `[turn ${n}, ${(up.durationMs / 1000).toFixed(1)}s, ${up.startedAt}${to ? `, for ${to}` : ''}]`,
       '',
       ...(up.page && up.page.all.length > 1 ? [`Page "${up.page.current.name}"`, ''] : []),
       'Timeline (speech in quotes; + added, ~ changed, - deleted, ☞ the pointer rested here, ⌁ laser pointer):',
@@ -205,9 +219,10 @@ export function addTurn(up: TurnUpload): number {
       ...(up.view ? ['', viewText(up.view, finalBoard)] : []),
       png ? '\n(The turn has freehand strokes: an image of the area around them follows. Purple badges show short ids; a stroke\'s badge sits where the pen went down.)' : '',
     ].join('\n') + note
-    const turn: Turn = { n, startedAt: up.startedAt, durationMs: up.durationMs, words, text, hasImage: !!png }
+    const turn: Turn = { n, startedAt: up.startedAt, durationMs: up.durationMs, words, text, hasImage: !!png, to }
     fs.writeFileSync(turnPath(n, 'json'), JSON.stringify(turn, null, 1))
-    send({ type: 'status', text: `turn ${n} ready for Claude` })
+    const target = to ? getAgent(to) : undefined
+    send({ type: 'status', text: to ? `turn ${n} ready for ${to}${target && !target.waiting ? ' (not listening now)' : ''}` : `turn ${n} ready (no agent picked)` })
     const w = waiters
     waiters = []
     w.forEach((f) => f())
@@ -215,28 +230,38 @@ export function addTurn(up: TurnUpload): number {
   return n
 }
 
-/** Next turn Claude has not seen yet, waiting up to timeoutMs for one. */
-export async function nextTurn(timeoutMs: number, signal?: AbortSignal): Promise<Turn | undefined> {
+/**
+ * The next turn for this agent, waiting up to timeoutMs for one: a turn sent to it,
+ * or a turn sent to nobody that no other agent took. Turns for other agents are skipped.
+ */
+export async function nextTurn(agent: Agent, timeoutMs: number, signal?: AbortSignal): Promise<Turn | undefined> {
   const deadline = Date.now() + timeoutMs
-  while (true) {
-    const t = readTurn(lastDelivered + 1)
-    if (t) {
-      lastDelivered = t.n
-      fs.writeFileSync(STATE_FILE, JSON.stringify({ lastDelivered }))
-      send({ type: 'status', text: `Claude is reading turn ${t.n}` })
-      return t
-    }
-    const left = deadline - Date.now()
-    if (left <= 0 || signal?.aborted) return undefined
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, left)
-      signal?.addEventListener('abort', done, { once: true })
-      waiters.push(done)
-      function done() {
-        clearTimeout(timer)
-        resolve()
+  touch(agent, +1)
+  try {
+    while (true) {
+      for (let n = agent.cursor + 1; n <= turnCount; n++) {
+        const t = readTurn(n)
+        if (!t) break // still being transcribed; turns are processed in order
+        setCursor(agent, n)
+        if (t.to ? t.to !== agent.name : !!t.takenBy) continue
+        if (!t.to) fs.writeFileSync(turnPath(n, 'json'), JSON.stringify({ ...t, takenBy: agent.name }, null, 1))
+        send({ type: 'status', text: `${agent.name} is reading turn ${t.n}` })
+        return t
       }
-    })
+      const left = deadline - Date.now()
+      if (left <= 0 || signal?.aborted) return undefined
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, left)
+        signal?.addEventListener('abort', done, { once: true })
+        waiters.push(done)
+        function done() {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+  } finally {
+    touch(agent, -1)
   }
 }
 

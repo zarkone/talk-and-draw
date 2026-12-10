@@ -1,5 +1,5 @@
 import type { Editor, TLRecord } from 'tldraw'
-import type { BoardOp, BoardRecord, BrowserToServer, PointerEvent, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
+import type { AgentInfo, BoardOp, BoardRecord, BrowserToServer, PointerEvent, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
 import { playFlow } from './flow.ts'
 import { applyOps, cached, exportPng, pageInfo, pageOp, serialize, serializeBoard, zoomTo } from './board.ts'
 
@@ -11,12 +11,15 @@ export interface SessionState {
   recording: boolean
   recordStart: number
   status: string
-  messages: { id: number; text: string }[]
+  messages: { id: number; text: string; from?: string }[]
+  /** Claude sessions attached to the board, and the one that gets the turns. */
+  agents: AgentInfo[]
+  activeAgent?: string
   /** The current step of play_flow. */
   caption?: string
 }
 
-let state: SessionState = { connected: false, recording: false, recordStart: 0, status: '', messages: [] }
+let state: SessionState = { connected: false, recording: false, recordStart: 0, status: '', messages: [], agents: [] }
 const subs = new Set<() => void>()
 const set = (p: Partial<SessionState>) => {
   state = { ...state, ...p }
@@ -59,7 +62,8 @@ function connect() {
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data) as ServerToBrowser
     if (msg.type === 'status') set({ status: msg.text })
-    else if (msg.type === 'say') set({ messages: [...state.messages, { id: ++msgSeq, text: msg.text }].slice(-4) })
+    else if (msg.type === 'say') set({ messages: [...state.messages, { id: ++msgSeq, text: msg.text, from: msg.from }].slice(-4) })
+    else if (msg.type === 'agents') set({ agents: msg.agents, activeAgent: msg.active })
     else if (msg.type === 'rpc') {
       try {
         if (!editor) throw new Error('editor not ready')
@@ -299,6 +303,13 @@ export async function stopRecording() {
     set({ status: `upload failed: ${(e as Error).message}` })
   }
 }
+
+/** Send the user's turns to this agent from now on. */
+export const selectAgent = (name: string) => {
+  set({ activeAgent: name })
+  wsSend({ type: 'select-agent', name })
+}
+export const detachAgent = (name: string) => wsSend({ type: 'detach-agent', name })
 
 export const toggleRecording = () => (state.recording ? stopRecording() : startRecording().catch((e) => set({ status: `mic: ${e.message}` })))
 

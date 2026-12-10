@@ -4,7 +4,7 @@
 import dagre from '@dagrejs/dagre'
 import type { ShapeSpec } from '../shared/protocol.ts'
 
-export const NODE_KINDS = ['service', 'worker', 'database', 'cache', 'queue', 'storage', 'client', 'user', 'gateway', 'balancer', 'external', 'box'] as const
+export const NODE_KINDS = ['service', 'worker', 'database', 'cache', 'queue', 'storage', 'client', 'user', 'gateway', 'balancer', 'external', 'box', 'state', 'start', 'end', 'decision'] as const
 export type NodeKind = (typeof NODE_KINDS)[number]
 
 export const EDGE_STYLES = ['sync', 'async', 'two-way', 'plain'] as const
@@ -37,13 +37,14 @@ export interface Diagram {
   groups?: DiagramGroup[]
 }
 
-const GEO: Record<NodeKind, string> = {
+export const GEO: Record<NodeKind, string> = {
   service: 'rectangle', worker: 'stack', database: 'database', cache: 'cache', queue: 'queue', storage: 'storage',
   client: 'client', user: 'user', gateway: 'hexagon', balancer: 'diamond', external: 'cloud', box: 'rectangle',
+  state: 'oval', start: 'ellipse', end: 'final', decision: 'diamond',
 }
 
 /** A kind's default color, so a diagram reads at a glance. Claude can override it per node. */
-const COLOR: Partial<Record<NodeKind, string>> = {
+export const COLOR: Partial<Record<NodeKind, string>> = {
   client: 'blue', user: 'blue', gateway: 'violet', balancer: 'violet', database: 'green', storage: 'green',
   cache: 'orange', queue: 'orange', external: 'grey',
 }
@@ -53,7 +54,10 @@ const CHAR_W = 10.5
 const LINE_H = 27
 
 /** The box a node needs for its label, plus the room its outline takes. */
-function nodeSize(n: DiagramNode): { w: number; h: number } {
+export function nodeSize(n: DiagramNode): { w: number; h: number } {
+  // The start and end of a state machine are small dots.
+  if (n.kind === 'start') return { w: 30, h: 30 }
+  if (n.kind === 'end') return { w: 36, h: 36 }
   const lines = [n.label, ...(n.detail ? [n.detail] : [])]
   const longest = Math.max(...lines.map((l) => l.length))
   let w = Math.min(320, Math.max(150, longest * CHAR_W + 48))
@@ -85,6 +89,10 @@ function nodeSize(n: DiagramNode): { w: number; h: number } {
     case 'gateway':
       w += 50
       break
+    case 'state':
+      w += 24
+      break
+    case 'decision':
     case 'balancer':
       w *= 1.4
       h *= 1.5
@@ -171,8 +179,9 @@ export function layoutDiagram(d: Diagram, x0: number, y0: number, isExisting: (i
     const kind = n.kind ?? 'service'
     specs.push({
       ref: n.id, type: 'geo', geo: GEO[kind], x: b.x + dx, y: b.y + dy, w: b.w, h: b.h,
-      text: n.detail ? `${n.label}\n${n.detail}` : n.label,
+      text: kind === 'start' || kind === 'end' ? (n.label || undefined) : n.detail ? `${n.label}\n${n.detail}` : n.label,
       color: n.color ?? COLOR[kind], size: 's', valign: kind === 'user' ? 'end' : undefined,
+      fill: kind === 'start' ? 'fill' : undefined,
     })
     refs.push(n.id)
   }
@@ -188,7 +197,9 @@ export function layoutDiagram(d: Diagram, x0: number, y0: number, isExisting: (i
     const key = pairKey(e)
     const n = pairTotal.get(key)!, j = pairSeen.get(key) ?? 0
     pairSeen.set(key, j + 1)
-    if (n > 1) {
+    if (e.from === e.to) {
+      // drawn below as a loop
+    } else if (n > 1) {
       // An offset in the frame of the sorted pair; an edge that runs the other way flips the sign.
       const o = 80 * (j - (n - 1) / 2)
       bend = [e.from, e.to].sort()[0] === e.from ? o : -o
@@ -205,8 +216,21 @@ export function layoutDiagram(d: Diagram, x0: number, y0: number, isExisting: (i
       }
     }
     const style = e.style ?? 'sync'
+    // A self-transition: from the top of the shape round to its right side, bulging outward.
+    const self = e.from === e.to
+    if (self && e.label) {
+      // A loop is too short to hold a label: put it beside the loop.
+      const nb = nodeBox.get(e.from)
+      if (nb) {
+        // Left of the loop: the loop leaves the top and comes back on the right side.
+        const tw = e.label.length * 10 + 16
+        specs.push({ type: 'text', x: nb.x + dx + nb.w * 0.5 - 16 - tw, y: nb.y + dy - 50, text: e.label, color: e.color, size: 's' })
+        refs.push(`e${i + 1}/label`)
+      }
+    }
     specs.push({
-      type: 'arrow', from: e.from, to: e.to, text: e.label, color: e.color, size: 's', bend: bend || undefined,
+      type: 'arrow', from: e.from, to: e.to, text: self ? undefined : e.label, color: e.color, size: 's', bend: self ? -60 : bend || undefined,
+      ...(self ? { from_side: 'top' as const, to_side: 'right' as const } : {}),
       dash: style === 'async' ? 'dashed' : undefined,
       start_head: style === 'two-way' ? 'arrow' : undefined,
       end_head: style === 'plain' ? 'none' : undefined,

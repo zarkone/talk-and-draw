@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { ApplyOp, ShapeSpec } from '../shared/protocol.ts'
 import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
 import { MARK_TYPES, markSpecs } from './marks.ts'
+import { layoutSequence, layoutTable, MESSAGE_STYLES } from './structures.ts'
 import { CUSTOM_GEOS } from '../shared/protocol.ts'
 import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
@@ -82,6 +83,36 @@ function resolve(short: string): string {
 function turnContent(t: Turn) {
   const png = t.hasImage ? readTurnImage(t.n) : undefined
   return { content: png ? [text(t.text), image(png)] : [text(t.text)] }
+}
+
+/** Free space to draw in: right of the page content, or `at`. */
+function freeOrigin(at?: { x: number; y: number }) {
+  if (at) return at
+  const bs = [...board.values()].filter((r) => r.typeName === 'shape' && r._b).map((r) => r._b!)
+  return bs.length ? { x: Math.max(...bs.map((b) => b.x + b.w)) + 200, y: Math.min(...bs.map((b) => b.y)) } : { x: 0, y: 0 }
+}
+
+/**
+ * Create laid-out shapes. Arrow ends may be refs from the same list or short ids.
+ * Moves the user's view to them, and returns one "ref = sN" line per shape.
+ */
+async function createAll(specs: ShapeSpec[], refNames: string[]): Promise<string[]> {
+  const refs = new Map<string, string>()
+  const ops: ApplyOp[] = specs.map((spec) => {
+    const id = `shape:claude_${randomBytes(6).toString('hex')}`
+    if (spec.ref) refs.set(spec.ref, id)
+    ids.short(id)
+    return { op: 'create', id, spec }
+  })
+  const fix = (e: ShapeSpec['from']) => (typeof e === 'string' ? (refs.get(e) ?? resolve(e)) : e)
+  for (const o of ops) if (o.op === 'create' && o.spec.type === 'arrow') o.spec = { ...o.spec, from: fix(o.spec.from), to: fix(o.spec.to) }
+  await applyOps(ops)
+  await zoomTo(ops.map((o) => o.id)).catch(() => {})
+  return ops.map((o, i) => {
+    const spec = specs[i]
+    const ends = spec.type === 'arrow' && typeof spec.from === 'string' && typeof spec.to === 'string' ? ` ${spec.from}→${spec.to}` : ''
+    return `${refNames[i]}${ends} = ${ids.short(o.id)}`
+  })
 }
 
 const INSTRUCTIONS = `A shared tldraw whiteboard. The user talks and draws at the same time; each "turn" is one push-to-talk recording.
@@ -256,34 +287,80 @@ export function buildMcpServer() {
     async ({ direction, nodes, edges, groups, at, new_page }) => {
       try {
         if (new_page) await pageOp({ create: new_page })
-        let origin = at
-        if (!origin) {
-          const bs = [...board.values()].filter((r) => r.typeName === 'shape' && r._b).map((r) => r._b!)
-          origin = bs.length
-            ? { x: Math.max(...bs.map((b) => b.x + b.w)) + 200, y: Math.min(...bs.map((b) => b.y)) }
-            : { x: 0, y: 0 }
-        }
+        const origin = freeOrigin(at)
         const isExisting = (id: string) => /^s\d+$/.test(id) && !!ids.long(id) && board.has(ids.long(id)!)
         const placed = layoutDiagram({ direction, nodes, edges, groups }, origin.x, origin.y, isExisting)
-        const refs = new Map<string, string>()
-        const ops: ApplyOp[] = placed.specs.map((spec) => {
-          const id = `shape:claude_${randomBytes(6).toString('hex')}`
-          if (spec.ref) refs.set(spec.ref, id)
-          ids.short(id)
-          return { op: 'create', id, spec }
-        })
-        const fix = (e: ShapeSpec['from']) => (typeof e === 'string' ? (refs.get(e) ?? resolve(e)) : e)
-        for (const o of ops) if (o.op === 'create' && o.spec.type === 'arrow') o.spec = { ...o.spec, from: fix(o.spec.from), to: fix(o.spec.to) }
-        await applyOps(ops)
-        await zoomTo(ops.map((o) => o.id)).catch(() => {})
-        const name = (ref: string, i: number) => {
-          const spec = placed.specs[i]
-          if (spec.type === 'arrow') return `${ref} ${typeof spec.from === 'string' ? spec.from : ''}→${typeof spec.to === 'string' ? spec.to : ''}`
-          return ref
-        }
-        const lines = ops.map((o, i) => `${name(placed.refs[i], i)} = ${ids.short(o.id)}`)
+        const lines = await createAll(placed.specs, placed.refs)
         const b = placed.bounds
         return { content: [text(`Drew ${nodes.length} nodes at (${Math.round(b.x)},${Math.round(b.y)}) ${Math.round(b.w)}×${Math.round(b.h)}:\n${lines.join('\n')}`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'create_sequence',
+    {
+      description: [
+        'Draw a sequence diagram: participants in a row, a dashed lifeline under each, and the messages as arrows from top to bottom, numbered.',
+        'Use it for protocols, request flows over time, handshakes, retries: anything where the order of messages is the point.',
+        'Message styles: sync = a call (solid, filled head), async = a message nobody waits for (solid, open head), reply = a response (dashed).',
+        'A message from a participant to itself draws a small loop. Placed in free space right of the page content (or at "at"). Returns short ids.',
+      ].join(' '),
+      inputSchema: {
+        participants: z.array(z.object({
+          id: z.string(), label: z.string().describe('1–3 words.'),
+          kind: z.enum(NODE_KINDS).optional().describe('The same kinds as create_diagram. Default service.'),
+          color: z.enum(COLORS).optional(),
+        })).min(1),
+        messages: z.array(z.object({
+          from: z.string(), to: z.string(), label: z.string().describe('A few words: the call or the message.'),
+          style: z.enum(MESSAGE_STYLES).optional().describe('Default sync.'),
+          color: z.enum(COLORS).optional(),
+        })).min(1),
+        numbered: z.boolean().optional().describe('Prefix messages with 1., 2., … Default true.'),
+        at: point.optional(),
+        new_page: z.string().optional(),
+      },
+    },
+    async ({ participants, messages, numbered, at, new_page }) => {
+      try {
+        if (new_page) await pageOp({ create: new_page })
+        const o = freeOrigin(at)
+        const { specs, refs } = layoutSequence({ participants, messages, numbered }, o.x, o.y)
+        const lines = await createAll(specs, refs)
+        return { content: [text(`Drew a sequence of ${messages.length} messages:\n${lines.join('\n')}`)] }
+      } catch (e) {
+        return fail(e)
+      }
+    },
+  )
+
+  server.registerTool(
+    'create_table',
+    {
+      description: [
+        'Draw a table: a titled frame with one box per cell. Use it for records, structs, wire formats, DB rows, config, comparisons.',
+        'Each cell is its own shape, so you can point an arrow or a mark at one field. Placed in free space right of the page content (or at "at").',
+        'Returns the short id of the frame and of every cell ("row 2/1" = row 2, column 1).',
+      ].join(' '),
+      inputSchema: {
+        title: z.string(),
+        columns: z.array(z.string()).optional().describe('Header row, e.g. ["field", "type", "note"].'),
+        rows: z.array(z.array(z.string())).min(1).describe('Short cells: a name, a type, a few words.'),
+        color: z.enum(COLORS).optional().describe('Header color. Default grey.'),
+        at: point.optional(),
+        new_page: z.string().optional(),
+      },
+    },
+    async ({ title, columns, rows, color, at, new_page }) => {
+      try {
+        if (new_page) await pageOp({ create: new_page })
+        const o = freeOrigin(at)
+        const { specs, refs } = layoutTable({ title, columns, rows, color }, o.x, o.y)
+        const lines = await createAll(specs, refs)
+        return { content: [text(`Drew table "${title}":\n${lines.join('\n')}`)] }
       } catch (e) {
         return fail(e)
       }
@@ -298,7 +375,8 @@ export function buildMcpServer() {
         'encircle = a loop around one or more shapes ("these belong together"); underline; strike = a line through (wrong, removed);',
         'cross = an X over it (do not do this, gone); tick = a ✓ by its corner (yes, done); bracket = a bracket along one side of several shapes,',
         'with a label (one transaction, one deploy unit); highlight = a highlighter pass over it (look here); callout = a short text off to one side with',
-        'a curved arrow to the shape (needs label). Defaults: violet, red for strike/cross, green for tick, yellow for highlight.',
+        'a curved arrow to the shape (needs label); steps = numbered discs 1, 2, 3… on the given arrows or shapes, in the order given (the order of a flow).',
+        'Defaults: violet, red for strike/cross, green for tick, yellow for highlight.',
         'Returns the short ids of the marks, so you can delete them later.',
       ].join(' '),
       inputSchema: {
@@ -322,7 +400,10 @@ export function buildMcpServer() {
           const boxes = targets.map((t) => board.get(t)?._b).filter((b) => !!b)
           if (!boxes.length) throw new Error(`no bounds for ${m.ids.join(', ')}`)
           const seed = randomBytes(4).toString('hex')
-          const specs = markSpecs({ ...m, targets }, boxes, seed, occupied)
+          // Steps: a disc on each target; on an arrow with a label, nearer its start, so the label stays readable.
+          const specs: ShapeSpec[] = m.type === 'steps'
+            ? targets.map((t, i) => ({ type: 'badge' as const, on: t, t: board.get(t)?._text ? 0.2 : 0.5, text: String(i + 1), color: m.color }))
+            : markSpecs({ ...m, targets }, boxes, seed, occupied)
           const refs = new Map<string, string>()
           const made: string[] = []
           for (const spec of specs) {

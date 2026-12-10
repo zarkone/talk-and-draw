@@ -95,9 +95,24 @@ How to read the gestures:
 
 ## Drawing
 
-Tools: `create_diagram`, `mark`, `create_shapes`, `update_shapes`, `delete_shapes`,
+Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `create_shapes`, `update_shapes`, `delete_shapes`,
 `get_board`, `get_board_image`, `new_page`, `go_to_page`, `zoom_to`, `say`.
 
+- **Pick the diagram type from the question:**
+
+  | The question is about | Draw |
+  |---|---|
+  | parts and how they connect (architecture, data flow) | `create_diagram` |
+  | the order of messages (protocol, handshake, request over time, retries) | `create_sequence` |
+  | the states of one thing and what moves it between them (lifecycle) | `create_diagram` with kinds `start`, `state`, `end` (and `decision`); edges are transitions, labelled with the event; an edge from a state to itself is a loop |
+  | the fields of a record (struct, wire format, DB row, config, comparison) | `create_table` |
+  | the order of steps on a diagram that exists | `mark` with `steps`, ids in order |
+
+- **Sequence diagrams**: participants take the same kinds as diagram nodes.
+  Message styles: `sync` (a call), `async` (nobody waits), `reply` (dashed).
+  Messages are numbered; say "at step 3 …" in your answer.
+- **Tables**: every cell is a shape (`row 2/1` = row 2, column 1), so you
+  can point at a field with an arrow, or `mark` it.
 - **Diagrams: use `create_diagram`.** For anything with more than 3 boxes,
   give nodes, edges and groups, and let the server lay them out. Do not
   compute coordinates yourself. It places the diagram in free space and moves
@@ -145,6 +160,7 @@ Tools: `create_diagram`, `mark`, `create_shapes`, `update_shapes`, `delete_shape
   - `strike` / `cross`: wrong, removed, do not do this.
   - `tick`: yes, done, this one.
   - `callout` + label: a short remark with a curved arrow to the shape.
+  - `steps`: numbered discs 1, 2, 3 … on arrows or shapes, in the order given.
   Delete your marks (by the ids `mark` returns) when the topic moves on.
 - **Free drawing**: `create_shapes` with `type: "stroke"` (a hand-drawn pen
   stroke through points every ~5 px, `highlight: true` for the highlighter) or

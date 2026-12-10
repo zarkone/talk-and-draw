@@ -59,7 +59,7 @@ export interface TurnUpload {
 /** A shape Claude asks to create. Ids are short ids (s12) or refs within one call. */
 export interface ShapeSpec {
   ref?: string
-  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame' | 'line' | 'stroke'
+  type: 'geo' | 'text' | 'note' | 'arrow' | 'frame' | 'line' | 'stroke' | 'badge'
   geo?: string
   x?: number
   y?: number
@@ -80,6 +80,12 @@ export interface ShapeSpec {
   end_head?: string
   kind?: 'arc' | 'elbow'
   label_pos?: number
+  /** Badges: the shape (tldraw id) to put the badge on, and where along an arrow (0–1). */
+  on?: string
+  t?: number
+  /** geo / text font, and the color of a geo label. */
+  font?: 'draw' | 'sans' | 'serif' | 'mono'
+  label_color?: string
   /** Label placement in a geo shape. */
   align?: 'start' | 'middle' | 'end'
   valign?: 'start' | 'middle' | 'end'
@@ -94,7 +100,7 @@ export interface ShapeSpec {
 export type Side = 'top' | 'bottom' | 'left' | 'right' | 'center'
 
 /** Geo outlines this app adds to tldraw, for system-design diagrams (see src/kinds.tsx). */
-export const CUSTOM_GEOS = ['database', 'queue', 'cache', 'storage', 'client', 'user', 'stack'] as const
+export const CUSTOM_GEOS = ['database', 'queue', 'cache', 'storage', 'client', 'user', 'stack', 'final'] as const
 export type CustomGeo = (typeof CUSTOM_GEOS)[number]
 
 export type ShapePatch = Partial<Pick<ShapeSpec, 'x' | 'y' | 'w' | 'h' | 'text' | 'color' | 'fill' | 'geo' | 'dash' | 'size' | 'bend' | 'start_head' | 'end_head' | 'kind' | 'label_pos'>>

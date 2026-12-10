@@ -5,7 +5,7 @@
 
 import type { Box, ShapeSpec } from '../shared/protocol.ts'
 
-export const MARK_TYPES = ['encircle', 'underline', 'strike', 'cross', 'tick', 'bracket', 'highlight', 'callout'] as const
+export const MARK_TYPES = ['encircle', 'underline', 'strike', 'cross', 'tick', 'bracket', 'highlight', 'callout', 'steps'] as const
 export type MarkType = (typeof MARK_TYPES)[number]
 
 export interface Mark {
@@ -86,6 +86,8 @@ export function markSpecs(m: Mark, boxes: Box[], seed: string, occupied: Box[] =
   const cx = b.x + b.w / 2, cy = b.y + b.h / 2
 
   switch (m.type) {
+    case 'steps':
+      throw new Error('steps are drawn by the mark tool itself')
     case 'encircle': {
       // A superellipse (|x/a|^n + |y/b|^n = 1) hugs a box more closely than an ellipse.
       // Through the box corners its half axes are w/2·2^(1/n) and h/2·2^(1/n); add room for the pen.

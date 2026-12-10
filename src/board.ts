@@ -1,4 +1,4 @@
-import { b64Vecs, Box as TLBox, getIndices, renderPlaintextFromRichText, toRichText, type Editor, type TLBinding, type TLPageId, type TLRecord, type TLShape, type TLShapeId } from 'tldraw'
+import { b64Vecs, Box as TLBox, getArrowInfo, getIndices, renderPlaintextFromRichText, toRichText, type Editor, type TLBinding, type TLPageId, type TLRecord, type TLShape, type TLShapeId } from 'tldraw'
 import { simplifyTo, type P } from '../shared/geom.ts'
 import type { ApplyOp, BoardRecord, Box, ImageParams, PageInfo, ShapePatch, ShapeSpec, Side } from '../shared/protocol.ts'
 
@@ -120,13 +120,13 @@ function arrowProps(s: ShapePatch) {
 }
 
 function create(editor: Editor, id: TLShapeId, s: ShapeSpec) {
-  const style = strip({ color: s.color, size: s.size })
+  const style = strip({ color: s.color, size: s.size, font: s.font })
   const rich = s.text !== undefined ? toRichText(s.text) : undefined
   switch (s.type) {
     case 'geo':
       editor.createShape({
         id, type: 'geo', x: s.x ?? 0, y: s.y ?? 0,
-        props: strip({ geo: s.geo ?? 'rectangle', w: s.w ?? 160, h: s.h ?? 80, richText: rich, fill: s.fill, dash: s.dash, align: s.align, verticalAlign: s.valign, ...style }),
+        props: strip({ geo: s.geo ?? 'rectangle', w: s.w ?? 160, h: s.h ?? 80, richText: rich, fill: s.fill, dash: s.dash, align: s.align, verticalAlign: s.valign, labelColor: s.label_color, ...style }),
       } as any)
       break
     case 'text':
@@ -135,6 +135,32 @@ function create(editor: Editor, id: TLShapeId, s: ShapeSpec) {
     case 'note':
       editor.createShape({ id, type: 'note', x: s.x ?? 0, y: s.y ?? 0, props: strip({ richText: rich, ...style }) } as any)
       break
+    case 'badge': {
+      // A small numbered disc on an arrow (at t along it) or on a shape's top-left corner.
+      const target = editor.getShape(s.on as TLShapeId)
+      if (!target) throw new Error(`badge target ${s.on} does not exist`)
+      let at = { x: 0, y: 0 }
+      const info = target.type === 'arrow' ? getArrowInfo(editor, target as any) : undefined
+      if (info) {
+        const m = editor.getShapePageTransform(target)
+        const S = m.applyToPoint(info.start.point), E = m.applyToPoint(info.end.point)
+        const M = 'middle' in info ? m.applyToPoint(info.middle) : { x: (S.x + E.x) / 2, y: (S.y + E.y) / 2 }
+        // A quadratic curve through start, middle and end: close enough to the arrow's arc.
+        const t = s.t ?? 0.5
+        const C = { x: 2 * M.x - (S.x + E.x) / 2, y: 2 * M.y - (S.y + E.y) / 2 }
+        at = { x: (1 - t) ** 2 * S.x + 2 * t * (1 - t) * C.x + t * t * E.x, y: (1 - t) ** 2 * S.y + 2 * t * (1 - t) * C.y + t * t * E.y }
+      } else {
+        const b = editor.getShapePageBounds(target)!
+        at = { x: b.x, y: b.y }
+      }
+      // At scale 0.6 a label's padding shrinks too, so a small disc does not grow to fit its number.
+      const r = 20
+      editor.createShape({
+        id, type: 'geo', x: at.x - r, y: at.y - r,
+        props: strip({ geo: 'ellipse', w: 2 * r, h: 2 * r, scale: 0.6, richText: rich, fill: 'fill', dash: 'solid', labelColor: 'white', color: s.color ?? 'violet', size: 'm', font: 'sans' }),
+      } as any)
+      break
+    }
     case 'frame':
       editor.createShape({ id, type: 'frame', x: s.x ?? 0, y: s.y ?? 0, props: strip({ w: s.w ?? 400, h: s.h ?? 300, name: s.text }) } as any)
       break
@@ -247,12 +273,12 @@ export function applyOps(editor: Editor, ops: ApplyOp[]) {
       if (!exists(o.id)) missing.add(o.id)
     } else if (o.spec.type === 'arrow') {
       for (const end of [o.spec.from, o.spec.to]) if (typeof end === 'string' && !exists(end)) missing.add(end)
-    }
+    } else if (o.spec.type === 'badge' && o.spec.on && !exists(o.spec.on)) missing.add(o.spec.on)
   }
   if (missing.size) throw new Error(`not on the board: ${[...missing].join(', ')}`)
 
   // Frames first, so shapes can go into them; arrows last, so they can bind to shapes from the same call.
-  const rank = (o: ApplyOp) => (o.op !== 'create' ? 1 : o.spec.type === 'frame' ? 0 : o.spec.type === 'arrow' ? 2 : 1)
+  const rank = (o: ApplyOp) => (o.op !== 'create' ? 1 : o.spec.type === 'frame' ? 0 : o.spec.type === 'arrow' ? 2 : o.spec.type === 'badge' ? 3 : 1)
   const sorted = [...ops].sort((a, b) => rank(a) - rank(b))
   editor.store.mergeRemoteChanges(() => {
     editor.run(() => {

@@ -56,6 +56,11 @@ const paths: Record<CustomGeo, GeoTypeDefinition['getPath']> = {
       .moveTo(cx + r, headY).circularArcTo(r, false, true, cx - r, headY).circularArcTo(r, false, true, cx + r, headY)
       .moveTo(0, h).lineTo(0, top + bw * 0.6).cubicBezierTo(w, top + bw * 0.6, 0, top - bw * 0.15, w, top - bw * 0.15).lineTo(w, h).close()
   },
+  // The end of a state machine: a ring around a dot (the dot is a smaller ring).
+  final: (w, h) => {
+    const r = Math.min(w, h) / 2
+    return ring(ring(p(), w / 2, h / 2, r), w / 2, h / 2, r * 0.55)
+  },
   // Several instances of the same thing: a box with two boxes behind it.
   stack: (w, h) => {
     const o = Math.min(8, w * 0.05, h * 0.08)
@@ -66,14 +71,17 @@ const paths: Record<CustomGeo, GeoTypeDefinition['getPath']> = {
   },
 }
 
+const ring = (b: PathBuilder, cx: number, cy: number, r: number) =>
+  b.moveTo(cx + r, cy).circularArcTo(r, false, true, cx - r, cy).circularArcTo(r, false, true, cx + r, cy)
+
 const sizes: Record<CustomGeo, { w: number; h: number }> = {
   database: { w: 160, h: 110 }, queue: { w: 200, h: 70 }, cache: { w: 160, h: 80 }, storage: { w: 150, h: 110 },
-  client: { w: 180, h: 110 }, user: { w: 140, h: 150 }, stack: { w: 180, h: 90 },
+  client: { w: 180, h: 110 }, user: { w: 140, h: 150 }, stack: { w: 180, h: 90 }, final: { w: 36, h: 36 },
 }
 
 const labels: Record<CustomGeo, string> = {
   database: 'Database', queue: 'Queue / log', cache: 'Cache', storage: 'Object storage',
-  client: 'Client app', user: 'User', stack: 'Instances',
+  client: 'Client app', user: 'User', stack: 'Instances', final: 'End state',
 }
 
 export const GeoWithKinds = GeoShapeUtil.configure({
@@ -85,7 +93,7 @@ export const GeoWithKinds = GeoShapeUtil.configure({
 /** The same outlines, drawn into a 30×30 icon. */
 function icon(g: CustomGeo): string {
   // Icon proportions: closer to square than the shapes, so each icon fills its button.
-  const { w, h } = ({ database: { w: 80, h: 100 }, storage: { w: 90, h: 100 }, user: { w: 90, h: 100 }, queue: { w: 100, h: 70 }, cache: { w: 100, h: 75 }, client: { w: 100, h: 80 }, stack: { w: 100, h: 80 } } as const)[g]
+  const { w, h } = ({ database: { w: 80, h: 100 }, storage: { w: 90, h: 100 }, user: { w: 90, h: 100 }, queue: { w: 100, h: 70 }, cache: { w: 100, h: 75 }, client: { w: 100, h: 80 }, stack: { w: 100, h: 80 }, final: { w: 100, h: 100 } } as const)[g]
   const k = 26 / Math.max(w, h)
   const d = paths[g](w, h, undefined as any, 1).toD()
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30"><g transform="translate(${(30 - w * k) / 2} ${(30 - h * k) / 2}) scale(${k})"><path d="${d}" fill="none" stroke="black" stroke-width="${1.8 / k}" stroke-linejoin="round" stroke-linecap="round"/></g></svg>`

@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { Tldraw, useEditor, type TLComponents } from 'tldraw'
+import { Tldraw, useEditor, type TLComponents, type TLUiOverrides } from 'tldraw'
 import { attachEditor, dismiss, getState, subscribe, toggleRecording } from './session.ts'
 
 const useSession = () => useSyncExternalStore(subscribe, getState)
@@ -88,10 +88,25 @@ function ClaudePanel() {
 
 const components: TLComponents = { TopPanel: TalkPanel, SharePanel: ClaudePanel }
 
+/**
+ * [ zooms out and ] zooms in. tldraw uses these keys for "send to back" and
+ * "bring to front"; those two keep their menu entries but lose the shortcut.
+ */
+const overrides: TLUiOverrides = {
+  actions(_editor, actions) {
+    const a = { ...actions }
+    a['zoom-in'] = { ...a['zoom-in'], kbd: `${a['zoom-in'].kbd},]` }
+    a['zoom-out'] = { ...a['zoom-out'], kbd: `${a['zoom-out'].kbd},[` }
+    a['bring-to-front'] = { ...a['bring-to-front'], kbd: undefined }
+    a['send-to-back'] = { ...a['send-to-back'], kbd: undefined }
+    return a
+  },
+}
+
 export function App() {
   return (
     <div style={{ position: 'fixed', inset: 0 }}>
-      <Tldraw persistenceKey="talk-and-draw" components={components} onMount={(editor) => {
+      <Tldraw persistenceKey="talk-and-draw" components={components} overrides={overrides} onMount={(editor) => {
         ;(window as any).editor = editor // handy for debugging in the console
         return attachEditor(editor)
       }} />

@@ -124,19 +124,53 @@ function update(editor: Editor, id: TLShapeId, p: Extract<ApplyOp, { op: 'update
     if (has('richText')) props.richText = toRichText(p.text)
     else if (has('name')) props.name = p.text
   }
-  editor.updateShape({ id, type: shape.type, ...strip({ x: p.x, y: p.y }), props } as any)
+  // Claude speaks page coordinates; a child of a frame stores coordinates relative to the frame.
+  let pos = {}
+  if (p.x !== undefined || p.y !== undefined) {
+    const cur = editor.getShapePageBounds(id)!
+    const local = editor.getPointInParentSpace(id, { x: p.x ?? cur.x, y: p.y ?? cur.y })
+    pos = { x: local.x, y: local.y }
+  }
+  editor.updateShape({ id, type: shape.type, ...pos, props } as any)
+}
+
+/**
+ * Put a shape into the smallest frame that fully contains it, or back onto the
+ * page if it no longer sits in a frame. tldraw already parents a new shape
+ * into the frame under it, but a programmatic move does not change the
+ * parent, so a shape Claude moves into or out of a frame needs this.
+ */
+function fitIntoFrame(editor: Editor, id: TLShapeId) {
+  const shape = editor.getShape(id)
+  if (!shape || shape.type === 'arrow' || shape.type === 'frame') return
+  const b = editor.getShapePageBounds(id)
+  if (!b) return
+  let best: { id: TLShapeId; area: number } | undefined
+  for (const f of editor.getCurrentPageShapes()) {
+    if (f.type !== 'frame' || f.id === id) continue
+    const fb = editor.getShapePageBounds(f.id)
+    if (!fb || b.minX < fb.minX || b.minY < fb.minY || b.maxX > fb.maxX || b.maxY > fb.maxY) continue
+    const area = fb.w * fb.h
+    if (!best || area < best.area) best = { id: f.id, area }
+  }
+  const target = best?.id ?? editor.getCurrentPageId()
+  if (shape.parentId !== target && (best || editor.getShape(shape.parentId as TLShapeId)?.type === 'frame')) {
+    editor.reparentShapes([id], target)
+  }
 }
 
 /** Apply Claude's ops. They are merged as "remote" changes, so they do not show up as user gestures. */
 export function applyOps(editor: Editor, ops: ApplyOp[]) {
-  // Arrows last, so they can bind to shapes created in the same call.
-  const sorted = [...ops].sort((a, b) => Number(a.op === 'create' && a.spec.type === 'arrow') - Number(b.op === 'create' && b.spec.type === 'arrow'))
+  // Frames first, so shapes can go into them; arrows last, so they can bind to shapes from the same call.
+  const rank = (o: ApplyOp) => (o.op !== 'create' ? 1 : o.spec.type === 'frame' ? 0 : o.spec.type === 'arrow' ? 2 : 1)
+  const sorted = [...ops].sort((a, b) => rank(a) - rank(b))
   editor.store.mergeRemoteChanges(() => {
     editor.run(() => {
       for (const o of sorted) {
         if (o.op === 'create') create(editor, o.id as TLShapeId, o.spec)
         else if (o.op === 'update') update(editor, o.id as TLShapeId, o.patch)
         else editor.deleteShapes([o.id as TLShapeId])
+        if (o.op !== 'delete') fitIntoFrame(editor, o.id as TLShapeId)
       }
     })
   })

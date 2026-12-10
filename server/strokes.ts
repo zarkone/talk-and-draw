@@ -405,3 +405,17 @@ export function pathText(rec: BoardRecord): string {
   }
   return pts.map(([x, y]) => `(${x},${y})`).join(' ')
 }
+
+/**
+ * Read one path that is not a shape on the board (a laser trail): its form, and what it touches.
+ * No short id is given to the path itself.
+ */
+export function readPath(pts: P[], board: Map<string, BoardRecord>, ids: IdMap): StrokeInfo {
+  const b = bbox(pts)
+  const rec: BoardRecord = { id: 'laser', typeName: 'shape', type: 'draw', props: {}, _pts: pts, _b: b }
+  const s = classify(rec)
+  const targets: Target[] = [...board.values()]
+    .filter((r) => r.typeName === 'shape' && r._b && !isStroke(r) && r.type !== 'arrow' && r.type !== 'line')
+    .map((r) => ({ rec: r, b: r._b! }))
+  return { kind: s.kind, relations: relations(s, targets, ids) }
+}

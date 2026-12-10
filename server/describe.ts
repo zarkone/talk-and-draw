@@ -1,6 +1,6 @@
-import type { BoardOp, BoardRecord } from '../shared/protocol.ts'
+import type { BoardOp, BoardRecord, PointerEvent } from '../shared/protocol.ts'
 import type { IdMap } from './ids.ts'
-import { analyzeStrokes, pathText, type StrokeInfo } from './strokes.ts'
+import { analyzeStrokes, pathText, readPath, type StrokeInfo } from './strokes.ts'
 
 export interface Word {
   start: number // ms
@@ -158,8 +158,34 @@ const fmtT = (ms: number) => {
   return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`
 }
 
-/** Interleave speech and drawing into one timeline. */
-export function timeline(words: Word[], ops: BoardOp[], board: Map<string, BoardRecord>, ids: IdMap): string {
+/** A shape in a few words: `s7 database "Orders DB"`. */
+function shapeName(rec: BoardRecord, ids: IdMap): string {
+  const kind = rec.type === 'geo' ? rec.props.geo : (TYPE_NAMES[rec.type] ?? rec.type)
+  return `${ids.short(rec.id)} ${kind}${rec._text ? ' ' + q(rec._text) : ''}`
+}
+
+/** One pointer event as a timeline line. */
+function describePointer(ev: PointerEvent, board: Map<string, BoardRecord>, ids: IdMap): string {
+  if (ev.kind === 'laser') {
+    const info = readPath(ev.pts, board, ids)
+    const rel = info.relations.length ? ' ' + info.relations.join(', ') : ''
+    return `⌁ laser ${info.kind}${rel}, path ${pathText({ _pts: ev.pts } as BoardRecord)}`
+  }
+  const hit = ev.target ? board.get(ev.target) : undefined
+  if (hit) return `☞ points at ${shapeName(hit, ids)}`
+  // Nothing under the pointer: name the closest shape, if one is close.
+  let best: { rec: BoardRecord; d: number } | undefined
+  for (const rec of board.values()) {
+    const b = rec._b
+    if (rec.typeName !== 'shape' || !b || rec.type === 'frame') continue
+    const d = Math.hypot(Math.max(b.x - ev.x, ev.x - (b.x + b.w), 0), Math.max(b.y - ev.y, ev.y - (b.y + b.h), 0))
+    if (d < 100 && (!best || d < best.d)) best = { rec, d }
+  }
+  return best ? `☞ points at (${ev.x},${ev.y}), near ${shapeName(best.rec, ids)}` : `☞ points at empty space (${ev.x},${ev.y})`
+}
+
+/** Interleave speech, drawing and pointing into one timeline. */
+export function timeline(words: Word[], ops: BoardOp[], board: Map<string, BoardRecord>, ids: IdMap, pointer: PointerEvent[] = []): string {
   const skip = arrowsTouched(ops)
   type Ev = { t: number; word?: Word; line?: string; span?: string }
   const evs: Ev[] = [
@@ -171,6 +197,11 @@ export function timeline(words: Word[], ops: BoardOp[], board: Map<string, Board
       const span = op.tEnd !== undefined && op.tEnd - op.t > 400 ? `–${fmtT(op.tEnd)}` : ''
       return [{ t: op.t, line, span }]
     }),
+    ...pointer.map((ev) => ({
+      t: ev.t,
+      line: describePointer(ev, board, ids),
+      span: ev.kind === 'laser' && ev.tEnd - ev.t > 400 ? `–${fmtT(ev.tEnd)}` : '',
+    })),
   ].sort((a, b) => a.t - b.t)
 
   const lines: string[] = []

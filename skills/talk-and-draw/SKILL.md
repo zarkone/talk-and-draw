@@ -74,6 +74,19 @@ Net change in this turn:
   badge sits where it starts). Look at it for handwriting, sketches, and when
   the reading and the words do not fit.
 
+- **Pointing** comes in the timeline too, between the words:
+
+  ```
+  0:01.2   ☞ points at s3 database "Orders DB"     ← the pointer rested there
+  0:02.2   ☞ points at empty space (446,530)
+  0:03.2–0:04.3   ⌁ laser closed loop around s4      ← the laser pointer (key k)
+  ```
+
+  A `☞` or `⌁` next to "this", "that one" or "here" names the shape, the same
+  as a drawn mark does. The laser leaves nothing on the board.
+- **The user's view**: the turn ends with `User's view: (x,y) w×h at 74%; in
+  view: s1, s2, …`. When the words do not say which shape, prefer one in view.
+
 How to read the gestures:
 
 - A freehand mark next to "here" / "somewhere here" marks **where** to draw.
@@ -133,6 +146,10 @@ Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `create_shap
 - `get_board` names kinds directly (`s7 database "Orders DB"`), and the user
   has the same kinds in the toolbar, so their drawings use them too.
 
+- **Draw where the user looks.** `create_diagram`, `create_sequence` and
+  `create_table` go to free space inside the user's view by themselves, and
+  move the view only when nothing fits. For `create_shapes`, take the view
+  from `get_board` and place inside it.
 - **Look before you place.** Call `get_board` and choose empty space. Page
   coordinates; y grows downward. Leave about 80 px from the user's shapes.
 - **Small additions** (a note, one box, an arrow to the user's shape): use
@@ -173,6 +190,8 @@ Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `create_shap
   frontend, green = backend, violet = Claude, red = network calls).
 - **Simple first.** For "draw the architecture", start with the main processes
   or modules (4–7 boxes), not one box per file. Offer the detailed view after.
+- **See what the user sees**: `get_board_image` with no arguments shows their
+  view; `whole_page: true` shows the whole page.
 - **Check your drawing.** After you draw anything bigger than a note, call
   `get_board_image` with the ids you created and fix overlaps or labels that
   collide.

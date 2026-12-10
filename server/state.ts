@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { WebSocket } from 'ws'
-import type { ApplyOp, BoardRecord, Box, BrowserToServer, ImageParams, PageInfo, ServerToBrowser, TurnUpload } from '../shared/protocol.ts'
+import type { ApplyOp, BoardRecord, Box, BrowserToServer, ImageParams, PageInfo, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
 import { describeBoard, netDiff, timeline, type Word } from './describe.ts'
 import { IdMap } from './ids.ts'
 import { transcribe } from './transcribe.ts'
@@ -17,6 +17,8 @@ export const ids = new IdMap(path.join(DATA, 'ids.json'))
 const BOARD_FILE = path.join(DATA, 'board.json')
 export let board = new Map<string, BoardRecord>()
 export let page: PageInfo | undefined
+/** What the user sees: the page area of their viewport, and the zoom. */
+export let view: View | undefined
 let boardSaveTimer: NodeJS.Timeout | undefined // declared before the first setBoard call below
 if (fs.existsSync(BOARD_FILE)) setBoard(JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8')))
 
@@ -29,7 +31,19 @@ function setBoard(records: BoardRecord[]) {
 
 export function boardText() {
   const head = page ? `Page "${page.current.name}"${page.all.length > 1 ? ` (pages: ${page.all.map((p) => p.name).join(', ')})` : ''}\n` : ''
-  return head + describeBoard(board, ids)
+  return head + (view ? viewText(view, board) + '\n' : '') + describeBoard(board, ids)
+}
+
+const intersects = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/** One line: the user's view, and the shapes in it. */
+export function viewText(v: View, recs: Map<string, BoardRecord>): string {
+  const seen = [...recs.values()]
+    .filter((r) => r.typeName === 'shape' && r._b && r.type !== 'arrow' && intersects(r._b, v))
+    .map((r) => ids.short(r.id))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+  const list = seen.length > 30 ? `${seen.slice(0, 30).join(', ')} and ${seen.length - 30} more` : seen.join(', ') || 'nothing'
+  return `User's view: (${v.x},${v.y}) ${v.w}×${v.h} at ${Math.round(v.zoom * 100)}%; in view: ${list}`
 }
 
 /** tldraw id -> short id for every shape on the board, for image badges. */
@@ -49,7 +63,7 @@ export function attachBrowser(ws: WebSocket) {
     if (msg.type === 'board') {
       setBoard(msg.records)
       page = msg.page
-    }
+    } else if (msg.type === 'view') view = msg.view
     else if (msg.type === 'rpc-result') {
       const p = pending.get(msg.id)
       pending.delete(msg.id)
@@ -179,11 +193,12 @@ export function addTurn(up: TurnUpload): number {
       `[turn ${n}, ${(up.durationMs / 1000).toFixed(1)}s, ${up.startedAt}]`,
       '',
       ...(up.page && up.page.all.length > 1 ? [`Page "${up.page.current.name}"`, ''] : []),
-      'Timeline (speech in quotes; + added, ~ changed, - deleted):',
-      timeline(words, up.ops, finalBoard, ids) || '(nothing said or drawn)',
+      'Timeline (speech in quotes; + added, ~ changed, - deleted, ☞ the pointer rested here, ⌁ laser pointer):',
+      timeline(words, up.ops, finalBoard, ids, up.pointer ?? []) || '(nothing said or drawn)',
       '',
       'Net change in this turn:',
       netDiff(up.ops, finalBoard, ids),
+      ...(up.view ? ['', viewText(up.view, finalBoard)] : []),
       png ? '\n(The turn has freehand strokes: an image of the area around them follows. Purple badges show short ids; a stroke\'s badge sits where the pen went down.)' : '',
     ].join('\n') + note
     const turn: Turn = { n, startedAt: up.startedAt, durationMs: up.durationMs, words, text, hasImage: !!png }

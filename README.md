@@ -28,8 +28,8 @@ Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
 |---|---|
 | `wait_for_turn` | waits for the next turn; returns the timeline, the net diff, and, if there are freehand strokes, a crop of the area around them with short-id badges |
 | `get_turn` | reads turn N again |
-| `get_board` | the whole board as text, one line per shape |
-| `get_board_image` | PNG of the board, of some shapes, or of an area, with short-id badges |
+| `get_board` | the whole board as text, one line per shape, plus the user's view and the shapes in it |
+| `get_board_image` | PNG of the user's view (default), the whole page, some shapes, or an area, with short-id badges |
 | `create_diagram` | nodes, edges and groups; the server lays them out with dagre and draws each component kind (database, queue, cache, …) as its own outline |
 | `create_sequence` | sequence diagrams: participants, lifelines, numbered sync/async/reply messages |
 | `create_table` | a titled frame with one shape per cell (records, wire formats) |

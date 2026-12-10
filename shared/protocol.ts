@@ -46,6 +46,19 @@ export interface BoardOp {
   after?: BoardRecord
 }
 
+/** The page area the user sees. */
+export interface View extends Box {
+  zoom: number
+}
+
+/**
+ * What the pointer did while recording, without drawing:
+ * a dwell (the pointer rested on a spot), or a laser trail (tldraw's laser tool, which leaves no shape).
+ */
+export type PointerEvent =
+  | { kind: 'dwell'; t: number; x: number; y: number; target?: string }
+  | { kind: 'laser'; t: number; tEnd: number; pts: [number, number][] }
+
 export interface TurnUpload {
   startedAt: string // ISO time
   durationMs: number
@@ -54,6 +67,9 @@ export interface TurnUpload {
   ops: BoardOp[]
   board: BoardRecord[]
   page?: PageInfo
+  pointer?: PointerEvent[]
+  /** The view at the end of the turn. */
+  view?: View
 }
 
 /** A shape Claude asks to create. Ids are short ids (s12) or refs within one call. */
@@ -121,6 +137,7 @@ export type ServerToBrowser =
 
 export type BrowserToServer =
   | { type: 'board'; records: BoardRecord[]; page: PageInfo }
+  | { type: 'view'; view: View }
   | { type: 'rpc-result'; id: number; result?: any; error?: string }
 
 export interface ImageParams {

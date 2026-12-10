@@ -1,5 +1,5 @@
 import type { Editor, TLRecord } from 'tldraw'
-import type { BoardOp, BoardRecord, BrowserToServer, ServerToBrowser, TurnUpload } from '../shared/protocol.ts'
+import type { BoardOp, BoardRecord, BrowserToServer, PointerEvent, ServerToBrowser, TurnUpload, View } from '../shared/protocol.ts'
 import { applyOps, cached, exportPng, pageInfo, pageOp, serialize, serializeBoard, zoomTo } from './board.ts'
 
 /** Two events on one record closer than this are one gesture. */
@@ -35,11 +35,19 @@ let ws: WebSocket | undefined
 const wsSend = (m: BrowserToServer) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))
 const sendBoard = (e: Editor) => wsSend({ type: 'board', records: serializeBoard(e), page: pageInfo(e) })
 
+function viewOf(e: Editor): View {
+  const b = e.getViewportPageBounds()
+  return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), zoom: Math.round(e.getZoomLevel() * 100) / 100 }
+}
+
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
   ws.onopen = () => {
     set({ connected: true })
-    if (editor) sendBoard(editor)
+    if (editor) {
+      sendBoard(editor)
+      wsSend({ type: 'view', view: viewOf(editor) })
+    }
   }
   ws.onclose = () => {
     set({ connected: false })
@@ -88,10 +96,24 @@ export function attachEditor(e: Editor) {
   }
   const unMirror = e.store.listen(refresh, { scope: 'document' })
   let pageId = e.getCurrentPageId()
+  let viewTimer: ReturnType<typeof setTimeout> | undefined
+  let lastView = ''
   const unPage = e.store.listen(() => {
     if (e.getCurrentPageId() !== pageId) {
       pageId = e.getCurrentPageId()
       refresh()
+    }
+    // The camera moved: tell the server what the user sees, at most every 300 ms.
+    if (!viewTimer) {
+      viewTimer = setTimeout(() => {
+        viewTimer = undefined
+        const v = viewOf(e)
+        const key = JSON.stringify(v)
+        if (key !== lastView) {
+          lastView = key
+          wsSend({ type: 'view', view: v })
+        }
+      }, 300)
     }
   }, { scope: 'session' })
 
@@ -127,6 +149,63 @@ interface Recording {
   stream: MediaStream
   chunks: Blob[]
   ops: (BoardOp & { lastT: number })[]
+  pointer: PointerEvent[]
+  sampler?: ReturnType<typeof setInterval>
+}
+
+/** The pointer must rest this long (ms) within DWELL_PX screen pixels to count as pointing. */
+const DWELL_MS = 400
+const DWELL_PX = 10
+
+/**
+ * Sample the pointer while recording. A rest becomes a "dwell" on the shape under it;
+ * a drag with the laser tool becomes a "laser" trail. Drawing and dragging are left
+ * out: the board changes already show them.
+ */
+function startPointerSampler(e: Editor, r: Recording) {
+  let anchor: { x: number; y: number } | undefined
+  let since = 0
+  let emitted = false
+  let lastKey = ''
+  let laser: { t: number; pts: [number, number][] } | undefined
+  r.sampler = setInterval(() => {
+    const t = performance.now() - r.t0
+    const p = e.inputs.getCurrentPagePoint()
+    const zoom = e.getZoomLevel()
+    const down = e.inputs.getIsPointing()
+    if (e.getCurrentToolId() === 'laser') {
+      anchor = undefined
+      if (down) {
+        laser ??= { t, pts: [] }
+        const last = laser.pts[laser.pts.length - 1]
+        if (!last || Math.hypot(p.x - last[0], p.y - last[1]) > 3 / zoom) laser.pts.push([Math.round(p.x), Math.round(p.y)])
+      } else if (laser) {
+        if (laser.pts.length >= 2) r.pointer.push({ kind: 'laser', t: laser.t, tEnd: t, pts: laser.pts })
+        laser = undefined
+        lastKey = ''
+      }
+      return
+    }
+    if (down) {
+      anchor = undefined
+      lastKey = ''
+      return
+    }
+    if (!anchor || Math.hypot(p.x - anchor.x, p.y - anchor.y) > DWELL_PX / zoom) {
+      anchor = { x: p.x, y: p.y }
+      since = t
+      emitted = false
+      return
+    }
+    if (emitted || t - since < DWELL_MS) return
+    emitted = true
+    const shape = e.getShapeAtPoint(p, { hitInside: true, margin: 8 / zoom, renderingOnly: true })
+    // One event per place: resting twice on the same shape (or the same empty spot) is one pointing.
+    const key = shape?.id ?? `${Math.round(p.x / 60)},${Math.round(p.y / 60)}`
+    if (key === lastKey) return
+    lastKey = key
+    r.pointer.push({ kind: 'dwell', t: since, x: Math.round(p.x), y: Math.round(p.y), target: shape?.id })
+  }, 100)
 }
 let rec: Recording | undefined
 
@@ -162,7 +241,7 @@ export async function startRecording() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
   const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m))
   const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
-  const r: Recording = { t0: 0, startedAt: '', recorder, stream, chunks: [], ops: [] }
+  const r: Recording = { t0: 0, startedAt: '', recorder, stream, chunks: [], ops: [], pointer: [] }
   recorder.ondataavailable = (ev) => ev.data.size && r.chunks.push(ev.data)
   await new Promise<void>((resolve) => {
     recorder.onstart = () => {
@@ -174,6 +253,7 @@ export async function startRecording() {
     recorder.start()
   })
   rec = r
+  if (editor) startPointerSampler(editor, r)
   set({ recording: true, recordStart: Date.now(), status: 'recording' })
 }
 
@@ -181,6 +261,7 @@ export async function stopRecording() {
   const r = rec
   if (!r || !editor) return
   rec = undefined
+  clearInterval(r.sampler)
   const durationMs = performance.now() - r.t0
   const stopped = new Promise<void>((resolve) => (r.recorder.onstop = () => resolve()))
   r.recorder.stop()
@@ -200,6 +281,9 @@ export async function stopRecording() {
     ops,
     board: serializeBoard(editor),
     page: pageInfo(editor),
+    // The pointer rests before the Space tap that ends the turn: that last dwell is not pointing.
+    pointer: r.pointer.filter((p) => p.kind === 'laser' || p.t < durationMs - DWELL_MS - 200),
+    view: viewOf(editor),
   }
   try {
     const res = await fetch('/api/turn', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(upload) })

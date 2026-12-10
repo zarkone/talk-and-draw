@@ -6,7 +6,7 @@ import { EDGE_STYLES, layoutDiagram, NODE_KINDS } from './layout.ts'
 import { MARK_TYPES, markSpecs } from './marks.ts'
 import { layoutSequence, layoutTable, MESSAGE_STYLES } from './structures.ts'
 import { CUSTOM_GEOS } from '../shared/protocol.ts'
-import { applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
+import { view, applyOps, board, boardImage, boardText, browserConnected, ids, latestTurn, nextTurn, pageOp, readTurn, readTurnImage, send, shortLabels, zoomTo, type Turn } from './state.ts'
 
 const COLORS = ['black', 'grey', 'light-violet', 'violet', 'blue', 'light-blue', 'yellow', 'orange', 'green', 'light-green', 'light-red', 'red', 'white'] as const
 const GEOS = ['rectangle', 'ellipse', 'triangle', 'diamond', 'pentagon', 'hexagon', 'octagon', 'star', 'rhombus', 'rhombus-2', 'oval', 'trapezoid', 'arrow-right', 'arrow-left', 'arrow-up', 'arrow-down', 'x-box', 'check-box', 'heart', 'cloud', ...CUSTOM_GEOS] as const
@@ -85,11 +85,60 @@ function turnContent(t: Turn) {
   return { content: png ? [text(t.text), image(png)] : [text(t.text)] }
 }
 
-/** Free space to draw in: right of the page content, or `at`. */
-function freeOrigin(at?: { x: number; y: number }) {
+/** The page area a list of specs covers (arrows count by their point ends only). */
+function specBounds(specs: ShapeSpec[]) {
+  const xs: number[] = [], ys: number[] = []
+  const add = (x: number, y: number) => (xs.push(x), ys.push(y))
+  for (const s of specs) {
+    if (s.points) s.points.forEach((p) => add(p.x, p.y))
+    else if (s.type === 'arrow') for (const e of [s.from, s.to]) { if (e && typeof e !== 'string') add(e.x, e.y) }
+    else if (s.x !== undefined && s.y !== undefined) {
+      const w = s.w ?? (s.type === 'text' ? (s.text ?? '').length * 10 + 16 : 160), h = s.h ?? (s.type === 'text' ? 30 : 80)
+      add(s.x, s.y), add(s.x + w, s.y + h)
+    }
+  }
+  if (!xs.length) return { x: 0, y: 0, w: 0, h: 0 }
+  const x = Math.min(...xs), y = Math.min(...ys)
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }
+}
+
+const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/**
+ * Where a drawing of size w×h goes: `at` if given; else the first free spot inside the
+ * user's view (scanned top-left first, 60px clear of other shapes); else right of the page content.
+ */
+function findSpot(w: number, h: number, at?: { x: number; y: number }) {
   if (at) return at
-  const bs = [...board.values()].filter((r) => r.typeName === 'shape' && r._b).map((r) => r._b!)
-  return bs.length ? { x: Math.max(...bs.map((b) => b.x + b.w)) + 200, y: Math.min(...bs.map((b) => b.y)) } : { x: 0, y: 0 }
+  const taken = [...board.values()].filter((r) => r.typeName === 'shape' && r._b).map((r) => r._b!)
+  const M = 60
+  if (view) {
+    for (let y = view.y + M; y + h <= view.y + view.h - M / 2; y += 40) {
+      for (let x = view.x + M; x + w <= view.x + view.w - M; x += 40) {
+        const box = { x: x - M, y: y - M, w: w + 2 * M, h: h + 2 * M }
+        if (!taken.some((t) => overlaps(box, t))) return { x, y }
+      }
+    }
+  }
+  return taken.length ? { x: Math.max(...taken.map((b) => b.x + b.w)) + 200, y: Math.min(...taken.map((b) => b.y)) } : { x: 0, y: 0 }
+}
+
+/** Move specs that were laid out at (0,0) so their top-left corner is at a free spot. */
+function place<T extends { specs: ShapeSpec[] }>(laid: T, at?: { x: number; y: number }): T & { bounds: { x: number; y: number; w: number; h: number } } {
+  const b = specBounds(laid.specs)
+  const o = findSpot(b.w, b.h, at)
+  const dx = o.x - b.x, dy = o.y - b.y
+  const mv = (p: { x: number; y: number }) => ({ x: p.x + dx, y: p.y + dy })
+  const specs = laid.specs.map((s) => ({
+    ...s,
+    ...(s.x !== undefined ? { x: s.x + dx } : {}),
+    ...(s.y !== undefined ? { y: s.y + dy } : {}),
+    ...(s.points ? { points: s.points.map(mv) } : {}),
+    ...(s.type === 'arrow' && s.from && typeof s.from !== 'string' ? { from: mv(s.from) } : {}),
+    ...(s.type === 'arrow' && s.to && typeof s.to !== 'string' ? { to: mv(s.to) } : {}),
+  }))
+  return { ...laid, specs, bounds: { x: o.x, y: o.y, w: b.w, h: b.h } }
 }
 
 /**
@@ -107,7 +156,10 @@ async function createAll(specs: ShapeSpec[], refNames: string[]): Promise<string
   const fix = (e: ShapeSpec['from']) => (typeof e === 'string' ? (refs.get(e) ?? resolve(e)) : e)
   for (const o of ops) if (o.op === 'create' && o.spec.type === 'arrow') o.spec = { ...o.spec, from: fix(o.spec.from), to: fix(o.spec.to) }
   await applyOps(ops)
-  await zoomTo(ops.map((o) => o.id)).catch(() => {})
+  // Move the user's view only when the drawing is not already in it.
+  const b = specBounds(specs)
+  const seen = view && b.x >= view.x && b.y >= view.y && b.x + b.w <= view.x + view.w && b.y + b.h <= view.y + view.h
+  if (!seen) await zoomTo(ops.map((o) => o.id)).catch(() => {})
   return ops.map((o, i) => {
     const spec = specs[i]
     const ends = spec.type === 'arrow' && typeof spec.from === 'string' && typeof spec.to === 'string' ? ` ${spec.from}→${spec.to}` : ''
@@ -119,7 +171,8 @@ const INSTRUCTIONS = `A shared tldraw whiteboard. The user talks and draws at th
 A turn gives an interleaved timeline of speech and board changes, and the net change. Words like "this" or "here" usually refer to the change next to them in the timeline.
 Shapes have short ids (s1, s2, …) that stay stable for the life of the board; use them in your replies and tool calls.
 Usual loop: call wait_for_turn, read it, answer the user in your reply (and draw with create_shapes if it helps), then call wait_for_turn again.
-Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap.
+Coordinates are page coordinates; y grows downward. Look at get_board before you place new shapes so they do not overlap; it also gives the user's view (the page area they see), so put new things there.
+In a turn, "☞ points at s7" means the pointer rested on s7 (pointing without drawing); "⌁ laser …" is a laser-pointer gesture. Both explain "this" and "here" like drawing does.
 For diagrams with more than 3 boxes, use create_diagram: it lays them out and draws component kinds (database, queue, cache, …) as their own outlines.
 Freehand strokes come with a reading of their form and what they touch (e.g. "freehand circle around s12, s13", "freehand arrow from s4 pointing at s9") and their path; the path starts where the pen went down. The reading is a guess from geometry: check it against the words and, when unsure, the image.`
 
@@ -165,16 +218,19 @@ export function buildMcpServer() {
   server.registerTool(
     'get_board_image',
     {
-      description: 'A PNG of the board, of some shapes, or of a page area. Purple badges show short ids (a stroke\'s badge sits where it starts). Use it for freehand drawings and handwriting.',
+      description: 'A PNG of what the user sees (default), of the whole page, of some shapes, or of a page area. Purple badges show short ids (a stroke\'s badge sits where it starts). Use it for freehand drawings and handwriting.',
       inputSchema: {
         ids: z.array(z.string()).optional().describe('Short ids to include. Default: the whole page.'),
         area: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional().describe('Crop to this page area (sharper than the whole page).'),
         badges: z.boolean().optional().describe('Default true.'),
+        whole_page: z.boolean().optional().describe('The whole page, not only what the user sees.'),
       },
     },
-    async ({ ids: shorts, area, badges }) => {
+    async ({ ids: shorts, area, badges, whole_page }) => {
       try {
-        const { png } = await boardImage({ ids: shorts?.map(resolve), bounds: area, labels: badges === false ? undefined : shortLabels() })
+        // With no ids and no area: the user's view, unless asked for the whole page.
+        const bounds = area ?? (!shorts && !whole_page && view ? { x: view.x, y: view.y, w: view.w, h: view.h } : undefined)
+        const { png } = await boardImage({ ids: shorts?.map(resolve), bounds, labels: badges === false ? undefined : shortLabels() })
         return png ? { content: [image(png)] } : { content: [text('(the board is empty)')] }
       } catch (e) {
         return fail(e)
@@ -254,7 +310,7 @@ export function buildMcpServer() {
     {
       description: [
         'Draw a whole diagram at once: components, connections and boundaries. The server lays it out (layered, left to right or top down),',
-        'sizes each component for its label, and places it in free space to the right of what is on the page (or at "at").',
+        'sizes each component for its label, and places it in free space inside the user\'s view (else right of the page content; or at "at").',
         'Prefer this to create_shapes for anything with more than 3 boxes. Returns the short id of every node, group and edge.',
         'Kinds draw as their own outlines: service = box, worker = stacked boxes (many instances), database = cylinder, cache = box with a bolt,',
         'queue = box with message slots (queues, logs, topics), storage = bucket (object/file storage), client = browser window, user = person,',
@@ -280,16 +336,15 @@ export function buildMcpServer() {
           color: z.enum(COLORS).optional(),
         })).optional(),
         groups: z.array(z.object({ id: z.string(), label: z.string(), color: z.enum(COLORS).optional() })).optional(),
-        at: point.optional().describe('Top-left corner. Default: free space right of the page content.'),
+        at: point.optional().describe('Top-left corner. Default: free space in the user\'s view.'),
         new_page: z.string().optional().describe('Create a page with this title first and draw there.'),
       },
     },
     async ({ direction, nodes, edges, groups, at, new_page }) => {
       try {
         if (new_page) await pageOp({ create: new_page })
-        const origin = freeOrigin(at)
         const isExisting = (id: string) => /^s\d+$/.test(id) && !!ids.long(id) && board.has(ids.long(id)!)
-        const placed = layoutDiagram({ direction, nodes, edges, groups }, origin.x, origin.y, isExisting)
+        const placed = place(layoutDiagram({ direction, nodes, edges, groups }, 0, 0, isExisting), at)
         const lines = await createAll(placed.specs, placed.refs)
         const b = placed.bounds
         return { content: [text(`Drew ${nodes.length} nodes at (${Math.round(b.x)},${Math.round(b.y)}) ${Math.round(b.w)}×${Math.round(b.h)}:\n${lines.join('\n')}`)] }
@@ -306,7 +361,7 @@ export function buildMcpServer() {
         'Draw a sequence diagram: participants in a row, a dashed lifeline under each, and the messages as arrows from top to bottom, numbered.',
         'Use it for protocols, request flows over time, handshakes, retries: anything where the order of messages is the point.',
         'Message styles: sync = a call (solid, filled head), async = a message nobody waits for (solid, open head), reply = a response (dashed).',
-        'A message from a participant to itself draws a small loop. Placed in free space right of the page content (or at "at"). Returns short ids.',
+        'A message from a participant to itself draws a small loop. Placed in free space in the user\'s view (or at "at"). Returns short ids.',
       ].join(' '),
       inputSchema: {
         participants: z.array(z.object({
@@ -327,8 +382,7 @@ export function buildMcpServer() {
     async ({ participants, messages, numbered, at, new_page }) => {
       try {
         if (new_page) await pageOp({ create: new_page })
-        const o = freeOrigin(at)
-        const { specs, refs } = layoutSequence({ participants, messages, numbered }, o.x, o.y)
+        const { specs, refs } = place(layoutSequence({ participants, messages, numbered }, 0, 0), at)
         const lines = await createAll(specs, refs)
         return { content: [text(`Drew a sequence of ${messages.length} messages:\n${lines.join('\n')}`)] }
       } catch (e) {
@@ -342,7 +396,7 @@ export function buildMcpServer() {
     {
       description: [
         'Draw a table: a titled frame with one box per cell. Use it for records, structs, wire formats, DB rows, config, comparisons.',
-        'Each cell is its own shape, so you can point an arrow or a mark at one field. Placed in free space right of the page content (or at "at").',
+        'Each cell is its own shape, so you can point an arrow or a mark at one field. Placed in free space in the user\'s view (or at "at").',
         'Returns the short id of the frame and of every cell ("row 2/1" = row 2, column 1).',
       ].join(' '),
       inputSchema: {
@@ -357,8 +411,7 @@ export function buildMcpServer() {
     async ({ title, columns, rows, color, at, new_page }) => {
       try {
         if (new_page) await pageOp({ create: new_page })
-        const o = freeOrigin(at)
-        const { specs, refs } = layoutTable({ title, columns, rows, color }, o.x, o.y)
+        const { specs, refs } = place(layoutTable({ title, columns, rows, color }, 0, 0), at)
         const lines = await createAll(specs, refs)
         return { content: [text(`Drew table "${title}":\n${lines.join('\n')}`)] }
       } catch (e) {

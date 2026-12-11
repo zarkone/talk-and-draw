@@ -1,5 +1,10 @@
 # talk-and-draw
 
+Tldraw whiteboard + your pencil and tablet. Mixes voice and draw events. Agent
+skill to listen and draw back.
+
+![The whiteboard on the left, a Claude Code session on the right](docs/screenshot.png)
+
 A tldraw whiteboard with a push-to-talk button. Each recording is a "turn":
 your speech (transcribed locally by whisper.cpp, with word timestamps) and your
 board changes, merged into one timeline. Claude reads the turns and draws back

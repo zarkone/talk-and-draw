@@ -239,7 +239,7 @@ Tools: `create_diagram`, `create_sequence`, `create_table`, `mark`, `play_flow`,
 The board runs from the talk-and-draw repo:
 
 ```sh
-cd ~/code/talk-and-draw && nix develop -c npm run dev
+cd <path-to>/talk-and-draw && nix develop -c npm run dev
 # whiteboard: http://localhost:5151   MCP endpoint: http://localhost:7311/mcp
 ```
 

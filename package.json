@@ -1,6 +1,7 @@
 {
   "name": "talk-and-draw",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n web,srv \"vite\" \"node --watch server/index.ts\"",

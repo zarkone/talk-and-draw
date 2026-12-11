@@ -5,6 +5,21 @@ your speech (transcribed locally by whisper.cpp, with word timestamps) and your
 board changes, merged into one timeline. Claude reads the turns and draws back
 through an MCP server.
 
+## Requirements
+
+- Node.js 24 or later (the server runs TypeScript directly)
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`whisper-cli` on `PATH`) and `ffmpeg`
+- a whisper model, for example:
+
+  ```sh
+  mkdir -p ~/.cache/whisper-cpp
+  curl -L -o ~/.cache/whisper-cpp/ggml-large-v3-turbo.bin \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+  ```
+
+With Nix, `nix develop` gives Node, whisper.cpp and ffmpeg (the model is still a
+separate download). Without Nix, drop the `nix develop -c` prefix below.
+
 ## Run
 
 ```sh
@@ -18,9 +33,18 @@ board". The project `.mcp.json` registers the server; approve it once.
 
 Single port: `npm run build && nix develop -c npm start`, then open http://localhost:7311.
 
-Environment variables: `PORT` (7311), `DATA_DIR` (./data), `WHISPER_MODEL`
-(~/.cache/whisper-cpp/ggml-large-v3-turbo.bin), `WHISPER_LANG` (auto; set `en`,
-`ru`, … if short clips get the wrong language).
+Environment variables: `PORT` (7311), `HOST` (127.0.0.1), `DATA_DIR` (./data),
+`WHISPER_MODEL` (~/.cache/whisper-cpp/ggml-large-v3-turbo.bin), `WHISPER_BIN`
+(whisper-cli), `WHISPER_LANG` (auto; set `en`, `ru`, … if short clips get the
+wrong language), `ALLOWED_HOSTS` (extra host names to accept, comma-separated).
+
+## Security
+
+The server has no authentication. Anyone who can reach it can read the board,
+the transcripts and the recordings in `data/`, and can draw on the board. So it
+listens on 127.0.0.1 only, and it refuses requests whose `Host` or `Origin` is
+not local (this stops other web sites and DNS rebinding). Do not expose it to a
+network you do not trust.
 
 ## MCP tools
 
@@ -80,3 +104,12 @@ Net change in this turn:
 - `server/ids.ts`: tldraw id ↔ short id map
 - `server/mcp.ts`: MCP tools
 - `data/`: `ids.json`, `board.json`, `turns/NNNN.{webm,json,ops.json,png}`
+
+## License
+
+MIT, see [LICENSE](LICENSE).
+
+The whiteboard is built on the [tldraw SDK](https://tldraw.dev), which has its
+own license: it is free for development and shows a tldraw watermark; a
+production deployment needs a tldraw license key. See
+[tldraw's license](https://github.com/tldraw/tldraw/blob/main/LICENSE.md).

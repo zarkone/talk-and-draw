@@ -3,6 +3,9 @@
 Tldraw whiteboard + your pencil and tablet. Mixes voice and draw events. Agent
 skill to listen and draw back.
 
+> [!WARNING]
+> Proof of concept, but works for me.
+
 ![The whiteboard on the left, a Claude Code session on the right](docs/screenshot.png)
 
 A tldraw whiteboard with a push-to-talk button. Each recording is a "turn":
